@@ -28,7 +28,15 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 
 - Event: Sanitization and documentation pass prepared.
 - Reason: Replace site-specific NTP hosts, server IPs, usernames, and deploy paths with placeholders so the repository can be reused across environments.
-- Expected follow-up: amend the initial commit and force-push `main`, because the repository only had one commit and the first upload contained site-specific deployment examples.
+- Result: Initial commit was amended locally before force-push because the first upload contained site-specific deployment examples.
+- Sanitized base commit: `852d3bb67aa180bd86c7b472084e990f9a1db44b`
+
+### 2026-06-03 10:06:22 CST
+
+- Event: Timestamp log finalized for repository and machine handoff.
+- Repository: `https://github.com/bd4rex/ntp-web-clock.git`
+- Branch: `main`
+- Notes: Use this file together with `git log --oneline --decorate --all` and `git remote -v` when switching between repositories or developer machines.
 
 ## Handoff Checklist
 
