@@ -1,0 +1,63 @@
+# Timestamp Log
+
+This file records repository upload and handoff events. It is intentionally separate from Git commit history so the project can be tracked across different GitHub repositories, deployment hosts, and developer machines.
+
+Keep entries short, factual, and timestamped. Do not write private passwords, tokens, or unmasked internal addresses here.
+
+## Current Repository
+
+| Field | Value |
+| --- | --- |
+| Repository | `https://github.com/bd4rex/ntp-web-clock.git` |
+| Default branch | `main` |
+| Visibility at first upload | `private` |
+| Local project directory | `/Users/bd4rex/Documents/New project/ntp-web-clock` |
+| Runtime config policy | Internal NTP hosts, server IPs, usernames, and deploy paths are represented with placeholders in committed files |
+
+## Entries
+
+### 2026-06-03 10:00:39 CST
+
+- Event: Initial GitHub upload.
+- Repository: `https://github.com/bd4rex/ntp-web-clock.git`
+- Branch: `main`
+- Commit before sanitization: `0e47f27f599b1b36decc53c51a4ec9816353c7e1`
+- Notes: Repository was created as private. The project was initialized as an independent Git repository inside `ntp-web-clock`, not from the parent workspace directory.
+
+### 2026-06-03 10:04:01 CST
+
+- Event: Sanitization and documentation pass prepared.
+- Reason: Replace site-specific NTP hosts, server IPs, usernames, and deploy paths with placeholders so the repository can be reused across environments.
+- Expected follow-up: amend the initial commit and force-push `main`, because the repository only had one commit and the first upload contained site-specific deployment examples.
+
+## Handoff Checklist
+
+When switching to another computer:
+
+```bash
+git clone https://github.com/bd4rex/ntp-web-clock.git
+cd ntp-web-clock
+npm test
+```
+
+Then create a local, uncommitted deployment override or edit the systemd unit on the server:
+
+```text
+NTP_SERVERS=<NTP_SERVER_1>,<NTP_SERVER_2>,<NTP_SERVER_3>
+WorkingDirectory=<APP_DIR>
+```
+
+When switching to another repository:
+
+1. Record the old repository URL, new repository URL, branch, and commit ID here.
+2. Confirm `git remote -v`.
+3. Confirm `git status --short --branch`.
+4. Push the intended branch.
+5. Run `npm test` after cloning from the new remote.
+
+When deploying to another server:
+
+1. Record the deployment date here without writing private addresses unless they are masked.
+2. Replace `<SERVER_IP>`, `<APP_DIR>`, and `<NTP_SERVER_*>` in local deployment files.
+3. Verify `/api/health`.
+4. Verify browser desktop, mobile, and fullscreen layouts.

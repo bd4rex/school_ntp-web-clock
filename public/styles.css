@@ -1,0 +1,671 @@
+:root {
+  color-scheme: dark;
+  --bg: #111418;
+  --panel: #1a2027;
+  --panel-strong: #202831;
+  --text: #f5f7fa;
+  --muted: #aeb8c4;
+  --line: #344150;
+  --accent: #20c997;
+  --warn: #ffc857;
+  --danger: #ff6b6b;
+  --info: #4dabf7;
+  --button: #e8eef5;
+  --button-text: #111418;
+  --shadow: 0 18px 60px rgba(0, 0, 0, 0.32);
+}
+
+body.light {
+  color-scheme: light;
+  --bg: #f2f5f8;
+  --panel: #ffffff;
+  --panel-strong: #e9eef4;
+  --text: #101820;
+  --muted: #526171;
+  --line: #c7d1dc;
+  --accent: #057a63;
+  --warn: #a96300;
+  --danger: #c92a2a;
+  --info: #1864ab;
+  --button: #101820;
+  --button-text: #ffffff;
+  --shadow: 0 18px 56px rgba(33, 45, 58, 0.14);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  min-height: 100vh;
+  background:
+    linear-gradient(180deg, rgba(32, 201, 151, 0.08), transparent 34%),
+    var(--bg);
+  color: var(--text);
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+button {
+  font: inherit;
+}
+
+.app-shell {
+  width: min(100%, 1600px);
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: clamp(14px, 2vw, 28px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: clamp(14px, 2vw, 26px);
+}
+
+body.countdown-mode .app-shell {
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.top-status {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: clamp(14px, 1.4vw, 18px);
+  font-weight: 800;
+}
+
+.top-status-title {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: 900;
+}
+
+.top-status-state {
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+}
+
+.segmented-button {
+  min-width: 72px;
+  height: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.segmented-button.active {
+  background: var(--button);
+  color: var(--button-text);
+}
+
+.icon-button,
+.command-button,
+.preset-button {
+  min-width: 72px;
+  height: 40px;
+  border: 1px solid color-mix(in srgb, var(--button) 18%, transparent);
+  border-radius: 8px;
+  background: var(--button);
+  color: var(--button-text);
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);
+}
+
+.icon-button:hover,
+.command-button:hover,
+.preset-button:hover,
+.segmented-button:hover {
+  transform: translateY(-1px);
+}
+
+.icon-button:active,
+.command-button:active,
+.preset-button:active,
+.segmented-button:active {
+  transform: translateY(0);
+}
+
+.command-button:disabled,
+.preset-button:disabled,
+.icon-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+  transform: none;
+}
+
+.clock-stage {
+  width: 100%;
+  max-width: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: clamp(8px, 2vw, 22px) 0;
+}
+
+.date-line,
+.timezone-line {
+  color: var(--muted);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.date-line {
+  font-size: clamp(18px, 2.6vw, 34px);
+}
+
+.timezone-line {
+  margin-top: clamp(14px, 2vw, 26px);
+  font-size: clamp(18px, 2vw, 28px);
+}
+
+.clock-time {
+  display: inline-block;
+  margin-top: clamp(10px, 1.8vw, 22px);
+  font-family: "SF Pro Display", "DIN Alternate", "Arial Narrow", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: clamp(76px, 17vw, 250px);
+  font-weight: 900;
+  line-height: 0.92;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  text-wrap: nowrap;
+  white-space: nowrap;
+  text-shadow: var(--shadow);
+  transform: scale(var(--clock-scale, 1));
+  transform-origin: center;
+  will-change: transform;
+}
+
+.seconds-track {
+  width: min(78vw, 900px);
+  height: 10px;
+  margin-top: clamp(18px, 2.6vw, 38px);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 72%, transparent);
+  overflow: hidden;
+}
+
+.seconds-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--warn));
+  transition: width 120ms linear;
+}
+
+body.countdown-mode .seconds-fill {
+  background: linear-gradient(90deg, var(--info), var(--accent));
+}
+
+body.countdown-warning .clock-time {
+  color: var(--warn);
+}
+
+body.countdown-finished .clock-time {
+  color: var(--danger);
+}
+
+body.countdown-finished .seconds-fill {
+  background: var(--danger);
+}
+
+.countdown-panel {
+  display: grid;
+  grid-template-columns: minmax(240px, 0.8fr) minmax(320px, 1.2fr);
+  gap: 12px;
+  align-items: stretch;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
+}
+
+.countdown-panel[hidden] {
+  display: none;
+}
+
+.timer-type-switch {
+  grid-column: 1;
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-strong) 82%, transparent);
+}
+
+.timer-type-switch .segmented-button {
+  flex: 1 1 0;
+}
+
+.countdown-actions {
+  grid-column: 2;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.countdown-actions .command-button {
+  width: 100%;
+  min-width: 0;
+}
+
+.timer-options {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(280px, 0.9fr) minmax(320px, 1.1fr);
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+}
+
+.countdown-fields {
+  min-width: 0;
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.preset-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#countdownEndTimeButton {
+  align-self: end;
+}
+
+.field-control {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.field-control input {
+  width: 118px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-strong);
+  color: var(--text);
+  padding: 0 12px;
+  font: inherit;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.input-wrap input {
+  width: 96px;
+}
+
+.preset-button {
+  min-width: 66px;
+  background: var(--panel-strong);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.preset-button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.command-button {
+  min-width: 72px;
+}
+
+.command-button.primary {
+  background: var(--accent);
+  color: #07120f;
+}
+
+body.light .command-button.primary {
+  color: #ffffff;
+}
+
+.command-button.danger {
+  background: transparent;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+  box-shadow: none;
+}
+
+body.timer-countup .countdown-only {
+  display: none;
+}
+
+.countdown-summary {
+  grid-column: 1 / -1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: clamp(13px, 1.2vw, 16px);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.status-item {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
+}
+
+.label,
+.value {
+  display: block;
+  min-width: 0;
+}
+
+.label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.value {
+  margin-top: 7px;
+  color: var(--text);
+  font-size: clamp(15px, 1.4vw, 20px);
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+body.synced .status-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+body:not(.synced):not(.failed) .status-dot {
+  background: var(--warn);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 18%, transparent);
+}
+
+body.failed .status-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+@media (min-width: 901px) {
+  .timer-type-switch {
+    grid-column: 1 / -1;
+    width: min(420px, 100%);
+    justify-self: center;
+  }
+
+  .countdown-actions {
+    grid-column: 1 / -1;
+    width: min(760px, 100%);
+    justify-self: center;
+  }
+}
+
+@media (max-width: 900px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+
+  .view-switch {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+  }
+
+  .segmented-button {
+    flex: 1 1 auto;
+  }
+
+  .countdown-panel {
+    grid-template-columns: 1fr;
+  }
+
+  .timer-type-switch,
+  .countdown-actions,
+  .timer-options {
+    grid-column: 1;
+  }
+
+  .timer-options {
+    grid-template-columns: 1fr;
+  }
+
+  .status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .status-item:last-child {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 620px) {
+  .app-shell {
+    padding: 12px;
+    gap: 14px;
+  }
+
+  .topbar {
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .top-status {
+    width: 100%;
+    order: 1;
+  }
+
+  .actions {
+    order: 2;
+    width: 100%;
+    max-width: none;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .icon-button {
+    width: 100%;
+    min-width: 0;
+    height: 38px;
+    font-size: 13px;
+  }
+
+  .clock-time {
+    font-size: clamp(56px, 19vw, 92px);
+  }
+
+  .countdown-panel {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .timer-type-switch {
+    width: 100%;
+  }
+
+  .countdown-actions {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .countdown-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #countdownEndTimeButton {
+    grid-column: 1 / -1;
+  }
+
+  .preset-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .field-control,
+  .field-control input,
+  .input-wrap,
+  .input-wrap input,
+  .preset-button,
+  .command-button {
+    width: 100%;
+  }
+
+  .input-wrap {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
+
+  .status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .status-item {
+    padding: 11px 12px;
+  }
+
+  .status-item:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .label {
+    font-size: 11px;
+  }
+
+  .value {
+    margin-top: 5px;
+    font-size: 15px;
+  }
+}
+
+@media (display-mode: fullscreen) {
+  .app-shell {
+    max-width: none;
+  }
+}
+
+:fullscreen .topbar,
+:fullscreen .countdown-panel,
+:fullscreen .status-grid,
+body.fullscreen-active .topbar,
+body.fullscreen-active .countdown-panel,
+body.fullscreen-active .status-grid {
+  display: none;
+}
+
+:fullscreen,
+body.fullscreen-active {
+  overflow: hidden;
+}
+
+:fullscreen .app-shell,
+body.fullscreen-active .app-shell {
+  width: 100%;
+  max-width: none;
+  min-height: 100vh;
+  padding: clamp(16px, 2.5vw, 36px);
+  grid-template-rows: 1fr;
+  gap: 0;
+}
+
+:fullscreen .clock-stage,
+body.fullscreen-active .clock-stage {
+  min-height: calc(100vh - clamp(32px, 5vw, 72px));
+  padding: 0;
+}
+
+:fullscreen .clock-time,
+body.fullscreen-active .clock-time {
+  font-size: clamp(96px, 20vw, 300px);
+}
+
+:fullscreen .date-line,
+body.fullscreen-active .date-line {
+  font-size: clamp(24px, 3vw, 44px);
+}
+
+:fullscreen .timezone-line,
+body.fullscreen-active .timezone-line {
+  font-size: clamp(22px, 2.5vw, 38px);
+}
+
+:fullscreen .seconds-track,
+body.fullscreen-active .seconds-track {
+  width: min(82vw, 1120px);
+}

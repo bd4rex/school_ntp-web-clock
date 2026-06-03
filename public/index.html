@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>NTP 网页时钟</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23111418'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2320c997' stroke-width='6'/%3E%3Cpath d='M32 18v15l11 7' fill='none' stroke='%23f5f7fa' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar" aria-label="时钟工具栏">
+        <section class="top-status" aria-label="同步状态">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="top-status-title">网页时钟</span>
+          <span class="top-status-state" id="syncStatusText">正在同步</span>
+        </section>
+        <div class="view-switch" aria-label="显示模式">
+          <button class="segmented-button active" id="clockModeButton" type="button">时钟</button>
+          <button class="segmented-button" id="countdownModeButton" type="button">计时器</button>
+        </div>
+        <div class="actions">
+          <button class="icon-button" id="syncButton" type="button" aria-label="立即同步" title="立即同步">同步</button>
+          <button class="icon-button" id="themeButton" type="button" aria-label="切换明暗模式" title="切换明暗模式">明暗</button>
+          <button class="icon-button" id="fullscreenButton" type="button" aria-label="全屏显示" title="全屏显示">全屏</button>
+        </div>
+      </header>
+
+      <main class="clock-stage" aria-live="polite">
+        <div class="date-line" id="dateLine">--</div>
+        <div class="clock-time" id="clockTime">--:--:--</div>
+        <div class="seconds-track" aria-hidden="true">
+          <div class="seconds-fill" id="secondsFill"></div>
+        </div>
+        <div class="timezone-line" id="timezoneLine">北京时间</div>
+      </main>
+
+      <section class="countdown-panel" aria-label="计时器" hidden>
+        <div class="timer-type-switch" aria-label="计时器类型">
+          <button class="segmented-button active" id="timerCountdownButton" type="button">倒计时</button>
+          <button class="segmented-button" id="timerCountupButton" type="button">正计时</button>
+        </div>
+        <div class="countdown-actions">
+          <button class="command-button primary" id="countdownStartButton" type="button">开始</button>
+          <button class="command-button" id="timerEndButton" type="button">结束</button>
+          <button class="command-button" id="countdownPauseButton" type="button">暂停</button>
+          <button class="command-button danger" id="countdownResetButton" type="button">重置</button>
+        </div>
+        <div class="timer-options countdown-only">
+          <div class="countdown-fields">
+            <label class="field-control">
+              <span>时长</span>
+              <span class="input-wrap">
+                <input id="durationInput" type="number" min="1" max="999" step="1" inputmode="numeric" value="90">
+                <span>分钟</span>
+              </span>
+            </label>
+            <label class="field-control">
+              <span>结束</span>
+              <input id="endTimeInput" type="time">
+            </label>
+            <button class="command-button" id="countdownEndTimeButton" type="button">按结束时间</button>
+          </div>
+          <div class="preset-row" aria-label="常用时长">
+            <button class="preset-button" type="button" data-minutes="30">30 分</button>
+            <button class="preset-button" type="button" data-minutes="45">45 分</button>
+            <button class="preset-button" type="button" data-minutes="60">60 分</button>
+            <button class="preset-button" type="button" data-minutes="90">90 分</button>
+            <button class="preset-button" type="button" data-minutes="120">120 分</button>
+          </div>
+        </div>
+        <div class="countdown-summary">
+          <span id="countdownStateText">未开始</span>
+          <span id="countdownEndText">--</span>
+        </div>
+      </section>
+
+      <footer class="status-grid" aria-label="同步状态">
+        <section class="status-item">
+          <span class="label">NTP 源</span>
+          <span class="value" id="serverValue">--</span>
+        </section>
+        <section class="status-item">
+          <span class="label">NTP 延迟</span>
+          <span class="value" id="ntpDelayValue">--</span>
+        </section>
+        <section class="status-item">
+          <span class="label">网页往返</span>
+          <span class="value" id="rttValue">--</span>
+        </section>
+        <section class="status-item">
+          <span class="label">更新</span>
+          <span class="value" id="updatedValue">--</span>
+        </section>
+        <section class="status-item">
+          <span class="label">服务器时间偏移</span>
+          <span class="value" id="serverOffsetValue">--</span>
+        </section>
+      </footer>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

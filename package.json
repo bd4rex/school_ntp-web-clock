@@ -1,0 +1,14 @@
+{
+  "name": "ntp-web-clock",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A browser exam clock synchronized through internal NTP servers with a web time API.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
