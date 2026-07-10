@@ -106,6 +106,7 @@ Environment=HOST=0.0.0.0
 Environment=PORT=8080
 Environment=TIMEZONE=Asia/Shanghai
 Environment=NTP_SERVERS=<NTP_SERVER_1>,<NTP_SERVER_2>,<NTP_SERVER_3>
+Environment=API_SYNC_MIN_INTERVAL_MS=10000
 ```
 
 See [DEPLOYMENT.md](./DEPLOYMENT.md) and [部署文档.md](./部署文档.md) for full deployment instructions.

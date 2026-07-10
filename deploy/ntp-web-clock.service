@@ -15,6 +15,7 @@ Environment=NTP_TIMEOUT_MS=900
 Environment=CACHE_MAX_AGE_MS=1500
 Environment=STALE_OK_MS=300000
 Environment=API_SYNC_SAMPLES=5
+Environment=API_SYNC_MIN_INTERVAL_MS=10000
 ExecStart=/usr/bin/env node src/server.js
 Restart=always
 RestartSec=2

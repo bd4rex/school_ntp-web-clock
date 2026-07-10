@@ -5,6 +5,7 @@ const dgram = require('node:dgram');
 const NTP_PACKET_SIZE = 48;
 const NTP_UNIX_EPOCH_DIFF_SECONDS = 2208988800;
 const NTP_FRACTION_SCALE = 0x100000000;
+const NTP_TIMESTAMP_TOLERANCE_MS = 1;
 
 function readTimestamp(buffer, offset) {
   const seconds = buffer.readUInt32BE(offset);
@@ -62,6 +63,10 @@ function parseNtpResponse(buffer, requestSentMs, responseReceivedMs, server) {
   const receiveMs = readTimestamp(buffer, 32);
   const transmitMs = readTimestamp(buffer, 40);
 
+  if (originateMs === null || Math.abs(originateMs - requestSentMs) > NTP_TIMESTAMP_TOLERANCE_MS) {
+    throw new Error('NTP response does not match request timestamp');
+  }
+
   if (receiveMs === null || transmitMs === null) {
     throw new Error('NTP response does not contain server timestamps');
   }
@@ -94,6 +99,8 @@ function parseNtpResponse(buffer, requestSentMs, responseReceivedMs, server) {
 function isUsableNtpResponse(sample) {
   return sample
     && sample.leapIndicator !== 3
+    && sample.version >= 3
+    && sample.version <= 4
     && sample.mode === 4
     && sample.stratum > 0
     && sample.stratum < 16
@@ -109,6 +116,8 @@ function queryNtpServer(server, options = {}) {
     const socket = dgram.createSocket('udp4');
     const packet = Buffer.alloc(NTP_PACKET_SIZE);
     let settled = false;
+    let requestSentMs = null;
+    let expectedRemote = null;
 
     packet[0] = 0x23;
 
@@ -139,26 +148,40 @@ function queryNtpServer(server, options = {}) {
       socket.unref();
     }
 
-    const requestSentMs = Date.now();
-    writeTimestamp(packet, 40, requestSentMs);
-
     socket.once('error', (error) => {
       finish(reject, error);
     });
 
-    socket.once('message', (message) => {
+    socket.once('message', (message, remoteInfo) => {
       const responseReceivedMs = Date.now();
       try {
+        if (!expectedRemote
+          || remoteInfo.address !== expectedRemote.address
+          || remoteInfo.port !== expectedRemote.port) {
+          throw new Error(`Unexpected NTP response source from ${remoteInfo.address}:${remoteInfo.port}`);
+        }
+        if (!Number.isFinite(requestSentMs)) {
+          throw new Error('NTP response arrived before request timestamp was recorded');
+        }
         finish(resolve, parseNtpResponse(message, requestSentMs, responseReceivedMs, server));
       } catch (error) {
         finish(reject, error);
       }
     });
 
-    socket.send(packet, 0, packet.length, port, server, (error) => {
-      if (error) {
-        finish(reject, error);
+    socket.connect(port, server, () => {
+      if (settled) {
+        return;
       }
+
+      expectedRemote = socket.remoteAddress();
+      requestSentMs = Date.now();
+      writeTimestamp(packet, 40, requestSentMs);
+      socket.send(packet, (error) => {
+        if (error) {
+          finish(reject, error);
+        }
+      });
     });
   });
 }

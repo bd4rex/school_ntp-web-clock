@@ -45,6 +45,7 @@ Environment=NTP_TIMEOUT_MS=900
 Environment=CACHE_MAX_AGE_MS=1500
 Environment=STALE_OK_MS=300000
 Environment=API_SYNC_SAMPLES=5
+Environment=API_SYNC_MIN_INTERVAL_MS=10000
 ```
 
 | Parameter | Purpose | Notes |
@@ -58,6 +59,7 @@ Environment=API_SYNC_SAMPLES=5
 | `CACHE_MAX_AGE_MS` | Fresh NTP cache duration | Recommended `1500` for web clock usage |
 | `STALE_OK_MS` | How long to reuse the latest NTP calibration after temporary NTP failure | Recommended `300000` |
 | `API_SYNC_SAMPLES` | Default samples for `/api/time/sync` | Recommended `5` |
+| `API_SYNC_MIN_INTERVAL_MS` | Global cooldown between backend burst sync attempts | Recommended `10000` |
 
 ## Manual Run
 

@@ -38,6 +38,15 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Branch: `main`
 - Notes: Use this file together with `git log --oneline --decorate --all` and `git remote -v` when switching between repositories or developer machines.
 
+### 2026-07-10 14:43:20 CST
+
+- Event: Local P1/P2 review remediation completed.
+- Branch: `main`
+- Base commit: `91beb77`
+- Changes: hardened HTTP URL parsing, validated NTP response origin/timestamp, coalesced burst sync requests with a cooldown, corrected health stale semantics, and fixed count-up rounding.
+- Validation: 7 automated tests passed; desktop, mobile, timer, and fullscreen UI checks passed.
+- Upload state: local working tree only; not committed, pushed, or deployed in this entry.
+
 ## Handoff Checklist
 
 When switching to another computer:

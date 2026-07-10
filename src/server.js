@@ -19,12 +19,17 @@ const NTP_TIMEOUT_MS = readPositiveInt(process.env.NTP_TIMEOUT_MS, 900);
 const CACHE_MAX_AGE_MS = readPositiveInt(process.env.CACHE_MAX_AGE_MS, 1500);
 const STALE_OK_MS = readPositiveInt(process.env.STALE_OK_MS, 300000);
 const DEFAULT_SYNC_SAMPLE_COUNT = readPositiveInt(process.env.API_SYNC_SAMPLES, 5);
+const API_SYNC_MIN_INTERVAL_MS = readPositiveInt(process.env.API_SYNC_MIN_INTERVAL_MS, 10000);
 const MAX_SYNC_SAMPLE_COUNT = 9;
 const DISPLAY_TIMEZONE = process.env.TIMEZONE || process.env.TZ || 'Asia/Shanghai';
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
 let cachedNtpSample = null;
 let pendingRefresh = null;
+let pendingBurstRefresh = null;
+let lastBurstAttemptAtMs = 0;
+let lastBurstSample = null;
+let lastBurstError = null;
 let lastError = null;
 
 function parseServerList(value) {
@@ -176,31 +181,62 @@ async function refreshNtpSample() {
   return pendingRefresh;
 }
 
-async function refreshNtpBurstSample(sampleCount) {
-  const samples = [];
-  const errors = [];
-
-  for (let index = 0; index < sampleCount; index += 1) {
-    try {
-      samples.push(await queryNtpPool(NTP_SERVERS, { timeoutMs: NTP_TIMEOUT_MS }));
-    } catch (error) {
-      errors.push(error);
-    }
-
-    if (index < sampleCount - 1) {
-      await new Promise((resolve) => setTimeout(resolve, 120));
-    }
+function refreshNtpBurstSample(sampleCount) {
+  if (pendingBurstRefresh) {
+    return pendingBurstRefresh;
   }
 
-  const selected = selectNtpBurstSample(samples, sampleCount);
-
-  if (!selected) {
-    throw new AggregateError(errors, 'No usable NTP burst sample');
+  const nowMs = Date.now();
+  if (nowMs - lastBurstAttemptAtMs < API_SYNC_MIN_INTERVAL_MS) {
+    if (lastBurstSample) {
+      return Promise.resolve(lastBurstSample);
+    }
+    if (cachedNtpSample && cachedNtpSample.sampledAtMs >= lastBurstAttemptAtMs) {
+      return Promise.resolve(cachedNtpSample);
+    }
+    return Promise.reject(lastBurstError || new Error('NTP burst sync is cooling down'));
   }
 
-  cachedNtpSample = selected;
-  lastError = null;
-  return selected;
+  lastBurstAttemptAtMs = nowMs;
+  pendingBurstRefresh = (async () => {
+    const samples = [];
+    const errors = [];
+
+    for (let index = 0; index < sampleCount; index += 1) {
+      try {
+        samples.push(await queryNtpPool(NTP_SERVERS, { timeoutMs: NTP_TIMEOUT_MS }));
+      } catch (error) {
+        errors.push(error);
+      }
+
+      if (index < sampleCount - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    }
+
+    const selected = selectNtpBurstSample(samples, sampleCount);
+
+    if (!selected) {
+      throw new AggregateError(errors, 'No usable NTP burst sample');
+    }
+
+    cachedNtpSample = selected;
+    lastBurstSample = selected;
+    lastBurstError = null;
+    lastError = null;
+    return selected;
+  })()
+    .catch((error) => {
+      lastBurstSample = null;
+      lastBurstError = error;
+      lastError = error;
+      throw error;
+    })
+    .finally(() => {
+      pendingBurstRefresh = null;
+    });
+
+  return pendingBurstRefresh;
 }
 
 function snapshotFromSample(sample, nowMs, stale, refreshError) {
@@ -383,9 +419,38 @@ function getContentType(filePath) {
   }
 }
 
-const server = http.createServer(async (request, response) => {
+function buildHealthPayload(nowMs = Date.now(), sample = cachedNtpSample, refreshError = lastError) {
+  const sampleAgeMs = sample ? Math.max(0, nowMs - sample.sampledAtMs) : null;
+  const usable = sampleAgeMs !== null && sampleAgeMs <= STALE_OK_MS;
+  const stale = Boolean(sample) && (Boolean(refreshError) || !usable);
+
+  return {
+    ok: Boolean(sample) && usable,
+    ntpServers: NTP_SERVERS,
+    lastSync: sample ? snapshotFromSample(sample, nowMs, stale, stale ? refreshError : null) : null,
+    lastError: errorToPayload(refreshError),
+    cacheMaxAgeMs: CACHE_MAX_AGE_MS,
+    staleOkMs: STALE_OK_MS,
+    ntpTimeoutMs: NTP_TIMEOUT_MS,
+    apiSyncSamples: DEFAULT_SYNC_SAMPLE_COUNT,
+    apiSyncMaxSamples: MAX_SYNC_SAMPLE_COUNT,
+    apiSyncMinIntervalMs: API_SYNC_MIN_INTERVAL_MS
+  };
+}
+
+async function handleRequest(request, response) {
   const requestReceivedMs = Date.now();
-  const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
+  let requestUrl;
+
+  try {
+    requestUrl = new URL(request.url || '/', 'http://localhost');
+  } catch {
+    response.writeHead(400, {
+      'Content-Type': 'text/plain; charset=utf-8'
+    });
+    response.end('Bad Request');
+    return;
+  }
 
   if (request.method === 'OPTIONS' && requestUrl.pathname.startsWith('/api/')) {
     response.writeHead(204, {
@@ -427,31 +492,38 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (requestUrl.pathname === '/api/health') {
-    const nowMs = Date.now();
-    sendJson(response, 200, {
-      ok: cachedNtpSample ? nowMs - cachedNtpSample.sampledAtMs <= STALE_OK_MS : false,
-      ntpServers: NTP_SERVERS,
-      lastSync: cachedNtpSample ? snapshotFromSample(cachedNtpSample, nowMs, nowMs - cachedNtpSample.sampledAtMs > CACHE_MAX_AGE_MS, null) : null,
-      lastError: errorToPayload(lastError),
-      cacheMaxAgeMs: CACHE_MAX_AGE_MS,
-      staleOkMs: STALE_OK_MS,
-      ntpTimeoutMs: NTP_TIMEOUT_MS,
-      apiSyncSamples: DEFAULT_SYNC_SAMPLE_COUNT,
-      apiSyncMaxSamples: MAX_SYNC_SAMPLE_COUNT
-    });
+    sendJson(response, 200, buildHealthPayload());
     return;
   }
 
   sendStatic(requestUrl, response);
+}
+
+const server = http.createServer((request, response) => {
+  handleRequest(request, response).catch((error) => {
+    console.error(error);
+    if (!response.headersSent) {
+      response.writeHead(500, {
+        'Content-Type': 'text/plain; charset=utf-8'
+      });
+      response.end('Internal Server Error');
+      return;
+    }
+    response.destroy(error);
+  });
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`NTP web clock listening on http://${HOST}:${PORT}`);
-  console.log(`NTP servers: ${NTP_SERVERS.join(', ')}`);
-});
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    console.log(`NTP web clock listening on http://${HOST}:${PORT}`);
+    console.log(`NTP servers: ${NTP_SERVERS.join(', ')}`);
+  });
+}
 
 module.exports = {
+  buildHealthPayload,
   server,
   getTimeSnapshot,
+  handleRequest,
   selectNtpBurstSample
 };

@@ -161,8 +161,7 @@ function updateOffsetHistory(nextOffset) {
   return usableHistory.reduce((sum, offset) => sum + offset, 0) / usableHistory.length;
 }
 
-function formatCountdown(valueMs) {
-  const totalSeconds = Math.max(0, Math.ceil(valueMs / 1000));
+function formatTimerSeconds(totalSeconds) {
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
@@ -172,6 +171,14 @@ function formatCountdown(valueMs) {
     String(minutes).padStart(2, '0'),
     String(seconds).padStart(2, '0')
   ].join(':');
+}
+
+function formatCountdown(valueMs) {
+  return formatTimerSeconds(Math.max(0, Math.ceil(valueMs / 1000)));
+}
+
+function formatCountup(valueMs) {
+  return formatTimerSeconds(Math.max(0, Math.floor(valueMs / 1000)));
 }
 
 function isCountupTimer() {
@@ -504,11 +511,11 @@ function updateCountdownPanel(remainingMs) {
     : status === 'idle' && remainingMs === state.countdown.durationMs;
 
   if (countup && isRunning) {
-    elements.countdownStateText.textContent = `正计时中 · 已计 ${formatCountdown(elapsedMs)}`;
+    elements.countdownStateText.textContent = `正计时中 · 已计 ${formatCountup(elapsedMs)}`;
   } else if (countup && isPaused) {
-    elements.countdownStateText.textContent = `已暂停 · 已计 ${formatCountdown(elapsedMs)}`;
+    elements.countdownStateText.textContent = `已暂停 · 已计 ${formatCountup(elapsedMs)}`;
   } else if (countup && isFinished) {
-    elements.countdownStateText.textContent = `计时结束 · 已计 ${formatCountdown(elapsedMs)}`;
+    elements.countdownStateText.textContent = `计时结束 · 已计 ${formatCountup(elapsedMs)}`;
   } else if (countup) {
     elements.countdownStateText.textContent = '未开始 · 正计时';
   } else if (isRunning) {
@@ -555,7 +562,7 @@ function renderClock() {
 
   if (state.displayMode === 'timer') {
     if (countup) {
-      setClockText(formatCountdown(timerElapsedMs));
+      setClockText(formatCountup(timerElapsedMs));
       elements.dateLine.textContent = '正计时';
       elements.timezoneLine.textContent = state.countdown.status === 'running'
         ? '正在计时'

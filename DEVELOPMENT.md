@@ -73,6 +73,7 @@ NTP_TIMEOUT_MS=900
 CACHE_MAX_AGE_MS=1500
 STALE_OK_MS=300000
 API_SYNC_SAMPLES=5
+API_SYNC_MIN_INTERVAL_MS=10000
 ```
 
 `src/ntp.js` implements NTP packet creation, timestamp conversion, response parsing, and offset/delay calculation.
@@ -107,6 +108,7 @@ Algorithm:
 7. Use a delay-weighted average for the final offset.
 
 `samples` is capped at `9` to protect NTP sources from accidental high-frequency calls.
+Concurrent burst requests are coalesced, and successful or failed burst attempts share a global cooldown controlled by `API_SYNC_MIN_INTERVAL_MS`.
 
 ## Frontend Time Model
 
