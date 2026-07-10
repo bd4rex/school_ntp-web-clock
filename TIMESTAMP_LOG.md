@@ -47,6 +47,16 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Validation: 7 automated tests passed; desktop, mobile, timer, and fullscreen UI checks passed.
 - Upload state: local working tree only; not committed, pushed, or deployed in this entry.
 
+### 2026-07-10 14:55:19 CST
+
+- Event: Review fixes pushed to GitHub and deployed.
+- Repository: `https://github.com/bd4rex/ntp-web-clock.git`
+- Branch: `main`
+- Runtime change commit: `df473e9`
+- Deployment target: `<DEPLOYMENT_SERVER>` using the existing server-specific systemd unit and NTP configuration.
+- Validation: remote 7/7 tests passed; `/api/time` and `/api/health` returned fresh NTP data; hostile Host request did not stop the service; desktop, mobile, count-up, countdown, and fullscreen UI checks passed.
+- Version marker: deployment directory contains `.deployed-commit` for cross-machine comparison.
+
 ## Handoff Checklist
 
 When switching to another computer:
