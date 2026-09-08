@@ -1,0 +1,237 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const BASE_MS = Date.UTC(2026, 8, 8, 0, 0);
+const appSource = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
+
+function browser({ saved, skewMs = 0 } = {}) {
+  let wallMs = BASE_MS + skewMs;
+  let monoMs = 0;
+  let fetchImpl;
+  const nodes = new Map();
+  const storage = new Map(saved ? [['ntp-clock-countdown', JSON.stringify({ countdown: saved })], ['ntp-clock-mode', 'timer']] : []);
+  const timeouts = new Map();
+  const requests = [];
+  let timerId = 0;
+  const node = (id) => {
+    if (!nodes.has(id)) {
+      nodes.set(id, {
+        textContent: '', value: id === 'durationInput' ? '1' : '', disabled: false,
+        classList: { toggle() {}, add() {}, contains() { return false; } },
+        style: { setProperty() {} }, addEventListener() {}, focus() {},
+        getBoundingClientRect() { return { width: 1000 }; }
+      });
+    }
+    return nodes.get(id);
+  };
+  const context = vm.createContext({
+    Date: class extends Date { static now() { return wallMs; } }, Intl, AbortController,
+    console: { error() {} },
+    performance: { timeOrigin: BASE_MS + skewMs, now: () => monoMs },
+    document: { body: node('body'), getElementById: node, querySelector: node, querySelectorAll: () => [], addEventListener() {} },
+    window: { addEventListener() {} },
+    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    requestAnimationFrame() {}, setInterval() {}, clearInterval() {},
+    setTimeout(fn, ms) { const id = ++timerId; timeouts.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timeouts.delete(id); },
+    fetch(url, options) {
+      requests.push({ url, ...options });
+      if (fetchImpl) return fetchImpl(url, options);
+      return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+    }
+  });
+  const run = (code) => vm.runInContext(code, context);
+  vm.runInContext(appSource, context);
+  return {
+    run, storage, requests, nodes,
+    advance(ms) { monoMs += ms; wallMs += ms; },
+    jump(ms) { wallMs += ms; },
+    respondWith(fn) { fetchImpl = fn; },
+    async timeoutRequest() {
+      const [id, timer] = [...timeouts.entries()][0];
+      timeouts.delete(id);
+      monoMs += timer.ms;
+      wallMs += timer.ms;
+      const pending = run('state.syncPromise');
+      timer.fn();
+      await pending;
+    },
+    sync(offsetMs = -skewMs) {
+      run(`applyClockSample({clientOffsetMs:${offsetMs},networkRttMs:2,data:{source:'ntp',server:'test',delayMs:1,offsetMs:0}})`);
+    }
+  };
+}
+
+function runningCountdown(endAtMs) {
+  return { type: 'countdown', status: 'running', durationMs: 60000, remainingMs: 60000, endAtMs };
+}
+
+test('restored countdown waits for calibration even when local time is ahead', () => {
+  const b = browser({ skewMs: 120000, saved: runningCountdown(BASE_MS + 60000) });
+  assert.equal(b.run('state.countdown.status'), 'running');
+  assert.equal(b.run('elements.clockTime.textContent'), '--:--:--');
+  assert.equal(JSON.parse(b.storage.get('ntp-clock-countdown')).countdown.status, 'running');
+  b.sync();
+  b.run('renderClock()');
+  assert.equal(b.run('state.countdown.status'), 'running');
+  assert.equal(b.run('getCountdownRemainingMs()'), 60000);
+});
+
+test('genuinely expired restored countdown finishes after calibration', () => {
+  const b = browser({ saved: runningCountdown(BASE_MS - 1000) });
+  assert.equal(b.run('state.countdown.status'), 'running');
+  b.sync();
+  b.run('renderClock()');
+  assert.equal(b.run('state.countdown.status'), 'finished');
+});
+
+test('system fallback cannot expire a timer waiting for trusted calibration', () => {
+  const b = browser({ saved: runningCountdown(BASE_MS + 60000) });
+  b.run('applyClockSample({clientOffsetMs:123000,networkRttMs:1,data:{source:"system",ok:false}}); renderClock()');
+  assert.equal(b.run('state.restoringTimer'), true);
+  assert.equal(b.run('state.countdown.status'), 'running');
+  b.sync();
+  b.run('renderClock()');
+  assert.equal(b.run('getCountdownRemainingMs()'), 60000);
+});
+
+test('a timer started without calibration reloads paused without losing its saved result', () => {
+  for (const type of ['countup', 'countdown']) {
+    const first = browser({ skewMs: -120000 });
+    first.run(`setTimerType('${type}'); elements.durationInput.value='1'; startCountdown()`);
+    first.advance(1000);
+    first.run('saveCountdown()');
+    const saved = JSON.parse(first.storage.get('ntp-clock-countdown')).countdown;
+    const reloaded = browser({ skewMs: -120000, saved });
+    reloaded.sync();
+    reloaded.run('renderClock()');
+    assert.equal(reloaded.run('state.countdown.status'), 'paused');
+    assert.equal(reloaded.run(type === 'countup' ? 'getTimerElapsedMs()' : 'getCountdownRemainingMs()'), type === 'countup' ? 1000 : 59000);
+  }
+});
+
+test('later system fallback does not rewrite calibrated timer deadlines', () => {
+  const b = browser();
+  b.sync();
+  b.run('elements.durationInput.value="1"; startCountdown()');
+  b.advance(1000);
+  b.run('applyClockSample({clientOffsetMs:123000,networkRttMs:1,data:{source:"system",ok:false}})');
+  const saved = JSON.parse(b.storage.get('ntp-clock-countdown')).countdown;
+  assert.equal(saved.endAtMs, BASE_MS + 60000);
+});
+
+test('a faster system fallback does not override an available NTP sample', () => {
+  const b = browser();
+  const selected = b.run(`selectClockSample([
+    {data:{epochMs:${BASE_MS},source:'ntp'},clientOffsetMs:0,networkRttMs:20},
+    {data:{epochMs:${BASE_MS + 120000},source:'system'},clientOffsetMs:120000,networkRttMs:1}
+  ])`);
+  assert.equal(selected.data.source, 'ntp');
+  assert.equal(selected.clientOffsetMs, 0);
+});
+
+test('clock and running timers ignore forward and backward system clock changes', () => {
+  const b = browser();
+  b.sync();
+  b.run('setTimerType("countup"); startCountdown()');
+  b.advance(1000);
+  b.jump(120000);
+  assert.equal(b.run('correctedNowMs()'), BASE_MS + 1000);
+  assert.equal(b.run('getTimerElapsedMs()'), 1000);
+  b.jump(-240000);
+  b.advance(1000);
+  assert.equal(b.run('getTimerElapsedMs()'), 2000);
+  b.run('setTimerType("countdown"); elements.durationInput.value="1"; startCountdown()');
+  b.jump(600000);
+  b.advance(1000);
+  assert.equal(b.run('getCountdownRemainingMs()'), 59000);
+});
+
+test('initial calibration preserves duration timers started before sync', () => {
+  for (const type of ['countup', 'countdown']) {
+    const b = browser({ skewMs: 120000 });
+    b.run(`setTimerType('${type}'); elements.durationInput.value='1'; startCountdown()`);
+    b.advance(1000);
+    b.sync();
+    assert.equal(b.run(type === 'countup' ? 'getTimerElapsedMs()' : 'getCountdownRemainingMs()'), type === 'countup' ? 1000 : 59000);
+    const saved = JSON.parse(b.storage.get('ntp-clock-countdown')).countdown;
+    assert.equal(type === 'countup' ? saved.startedAtMs : saved.endAtMs, type === 'countup' ? BASE_MS : BASE_MS + 60000);
+  }
+});
+
+test('end-time countdown follows calibrated deadline and duration timer does not jump', () => {
+  const b = browser();
+  b.sync();
+  b.run('elements.endTimeInput.value="08:01"; startCountdownToEndTime()');
+  b.sync(30000);
+  assert.equal(b.run('getCountdownRemainingMs()'), 30000);
+  b.run('elements.durationInput.value="1"; startCountdown()');
+  b.sync(60000);
+  assert.equal(b.run('getCountdownRemainingMs()'), 60000);
+});
+
+test('pause then stop preserves count-up result and allows a fresh start', () => {
+  const b = browser();
+  b.run('setTimerType("countup"); startCountdown()');
+  b.advance(1400);
+  b.run('pauseCountdown(); updateCountdownPanel(0)');
+  assert.equal(b.run('elements.timerEndButton.disabled'), false);
+  b.run('finishCountdown()');
+  b.advance(2000);
+  assert.equal(b.run('state.countdown.status'), 'finished');
+  assert.equal(b.run('getTimerElapsedMs()'), 1400);
+  b.run('startCountdown()');
+  assert.equal(b.run('getTimerElapsedMs()'), 0);
+  b.run('setTimerType("countdown"); startCountdown(); pauseCountdown(); finishCountdown()');
+  assert.equal(b.run('state.countdown.status'), 'finished');
+});
+
+test('hanging sync is shared, aborted, and a later retry succeeds', async () => {
+  const b = browser();
+  const pending = b.run('state.syncPromise');
+  assert.equal(b.run('syncClock()'), pending);
+  assert.equal(b.run('syncClock({forceRefresh:true})'), pending);
+  assert.equal(b.requests.length, 1);
+  await b.timeoutRequest();
+  assert.equal(b.requests[0].signal.aborted, true);
+  assert.equal(b.run('state.syncPromise'), null);
+  assert.equal(b.run('elements.syncButton.disabled'), false);
+  b.jump(120000);
+  b.respondWith(async () => ({ ok: true, json: async () => ({ epochMs: BASE_MS + 3000, source: 'ntp', serverProcessingMs: 0 }) }));
+  await b.run('syncClock({samples:1})');
+  assert.equal(b.run('state.hasSynced'), true);
+  assert.equal(b.run('correctedNowMs()'), BASE_MS + 3000);
+});
+
+test('request timeout also covers a stalled response body', async () => {
+  const b = browser();
+  await b.timeoutRequest();
+  b.respondWith(async (url, options) => ({ ok: true, json: () => new Promise((resolve, reject) => {
+    if (options.signal.aborted) {
+      reject(new Error('aborted body'));
+      return;
+    }
+    options.signal.addEventListener('abort', () => reject(new Error('aborted body')), { once: true });
+  }) }));
+  b.run('syncClock({samples:1})');
+  await Promise.resolve();
+  await b.timeoutRequest();
+  assert.equal(b.run('state.syncPromise'), null);
+  assert.equal(b.run('state.hasSynced'), false);
+  assert.equal(b.run('elements.syncButton.disabled'), false);
+});
+
+test('failed initial sync leaves persisted running timer recoverable', async () => {
+  const b = browser({ skewMs: 120000, saved: runningCountdown(BASE_MS + 60000) });
+  await b.timeoutRequest();
+  b.run('renderClock()');
+  assert.equal(b.run('state.restoringTimer'), true);
+  assert.equal(b.run('state.countdown.status'), 'running');
+  b.sync();
+  assert.equal(b.run('getCountdownRemainingMs()'), 57000);
+});

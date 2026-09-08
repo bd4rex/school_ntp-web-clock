@@ -70,6 +70,7 @@ PORT=8080
 TIMEZONE=Asia/Shanghai
 NTP_SERVERS=<NTP_SERVER_1>,<NTP_SERVER_2>,<NTP_SERVER_3>
 NTP_TIMEOUT_MS=900
+NTP_MIN_INTERVAL_MS=1500
 CACHE_MAX_AGE_MS=1500
 STALE_OK_MS=300000
 API_SYNC_SAMPLES=5
@@ -82,9 +83,14 @@ API_SYNC_MIN_INTERVAL_MS=10000
 
 The backend queries all configured NTP servers and selects the best valid result:
 
-1. Reject invalid responses, invalid stratum values, and unsafe leap states.
-2. Prefer lower NTP round-trip delay.
-3. If delay is similar, prefer smaller absolute offset.
+1. Reject invalid responses, invalid stratum values, unsafe leap states, and impossible negative delays.
+2. Normalize each sample against its monotonic receive timestamp so a server wall-clock adjustment cannot split otherwise agreeing samples.
+3. Find the median calibration and a tolerance of twice the lower median source uncertainty, with a 10 ms floor. Uncertainty includes delay, root delay, and root dispersion. Using the lower middle uncertainty for even source counts prevents one of two responders from widening the tolerance. Reject outliers and require a majority of the responding sources.
+4. Prefer lower NTP round-trip delay among the agreeing sources; break ties with smaller absolute offset.
+
+This is a lightweight consistency filter, not a full NTP clock-discipline implementation or authenticated NTP. A sole responding source stays usable for availability; two disagreeing sources fail calibration. The API exposes the source counts and accepted candidates.
+
+UDP elapsed time, cache age, burst filtering, cooldowns, and HTTP processing duration use `performance.now()`. Epoch timestamps remain Unix milliseconds. Socket settlement is idempotent; the error listener remains installed so late DNS/connect failures are handled after timeout or close.
 
 Standard four-timestamp NTP formulas are used:
 
@@ -110,6 +116,8 @@ Algorithm:
 `samples` is capped at `9` to protect NTP sources from accidental high-frequency calls.
 Concurrent burst requests are coalesced, and successful or failed burst attempts share a global cooldown controlled by `API_SYNC_MIN_INTERVAL_MS`.
 
+Ordinary, forced, and text requests share `NTP_MIN_INTERVAL_MS` (default 1500 ms), measured from the latest pool attempt, including failures. They join an active burst instead of launching additional UDP queries. A burst may reuse a fresh or in-flight ordinary sample as its first result; subsequent burst samples remain distinct. If every fresh attempt fails, the cached first sample cannot turn the burst into a success. Cooldown reuse never extends stale-sample lifetime.
+
 ## Frontend Time Model
 
 `public/app.js` periodically calls `/api/time`. For each HTTP sample:
@@ -117,16 +125,18 @@ Concurrent burst requests are coalesced, and successful or failed burst attempts
 ```text
 networkRttMs = httpRoundTripMs - serverProcessingMs
 serverAtReceiveMs = epochMs + networkRttMs / 2
-clientOffsetMs = serverAtReceiveMs - clientReceiveMs
+clientOffsetMs = serverAtReceiveMs - (performance.timeOrigin + performance.now())
 ```
 
 The displayed time is then:
 
 ```text
-Date.now() + smoothedClientOffsetMs
+performance.timeOrigin + performance.now() + smoothedClientOffsetMs
 ```
 
 The frontend takes multiple HTTP samples per sync round, filters high latency and outliers, and smooths the offset with a rolling window.
+
+Only one sync round can run at a time. Requests (including body reads) abort after 3 seconds, and a round has an 8-second budget. Failed rounds release the controls and permit the next scheduled retry.
 
 ## Sync Frequency
 
@@ -146,7 +156,11 @@ The timer has two modes:
 - Countdown.
 - Count-up.
 
-Both modes use calibrated browser time, not raw `Date.now()` alone. The visible controls are start, stop/end, pause, and reset. Countdown mode also supports duration presets and a target end time.
+Count-up and duration countdown use monotonic runtime anchors, so calibration changes do not change the elapsed duration. Target end-time countdowns follow the calibrated epoch deadline. Running timer persistence stores calibrated epoch timestamps for recovery across page loads; restored calibrated timers wait for `ntp` or `ntp-stale` without expiring or overwriting their saved deadline. A system fallback can update the clock display but cannot restore those timers or replace their last NTP time base. Reset remains available during recovery.
+
+Timers can start locally before calibration. Their saved `epochBasis` is `local`; reloading restores the last saved duration/result paused, since the unsynchronized deadline cannot be compared with NTP safely. Once NTP calibration succeeds in the original page, subsequent saves use `epochBasis: ntp`. Absolute end-time starts require an NTP calibration.
+
+The visible controls are start, stop/end, pause, and reset. Both running and paused timers can be stopped; count-up preserves the result until the next start/reset. Countdown mode also supports duration presets and a target end time.
 
 State is persisted in browser storage so refreshes can keep the current timer view.
 

@@ -1,6 +1,7 @@
 'use strict';
 
 const dgram = require('node:dgram');
+const { performance } = require('node:perf_hooks');
 
 const NTP_PACKET_SIZE = 48;
 const NTP_UNIX_EPOCH_DIFF_SECONDS = 2208988800;
@@ -105,7 +106,9 @@ function isUsableNtpResponse(sample) {
     && sample.stratum > 0
     && sample.stratum < 16
     && Number.isFinite(sample.epochMs)
-    && Number.isFinite(sample.offsetMs);
+    && Number.isFinite(sample.offsetMs)
+    && Number.isFinite(sample.delayMs)
+    && sample.delayMs >= -2;
 }
 
 function queryNtpServer(server, options = {}) {
@@ -117,13 +120,15 @@ function queryNtpServer(server, options = {}) {
     const packet = Buffer.alloc(NTP_PACKET_SIZE);
     let settled = false;
     let requestSentMs = null;
+    let requestSentMonotonicMs = null;
     let expectedRemote = null;
 
     packet[0] = 0x23;
 
     const cleanup = () => {
       clearTimeout(timer);
-      socket.removeAllListeners();
+      // DNS/connect can still emit errors after close; keep the error handler.
+      socket.removeAllListeners('message');
       try {
         socket.close();
       } catch {
@@ -148,11 +153,12 @@ function queryNtpServer(server, options = {}) {
       socket.unref();
     }
 
-    socket.once('error', (error) => {
+    socket.on('error', (error) => {
       finish(reject, error);
     });
 
     socket.once('message', (message, remoteInfo) => {
+      const responseReceivedMonotonicMs = performance.now();
       const responseReceivedMs = Date.now();
       try {
         if (!expectedRemote
@@ -163,31 +169,50 @@ function queryNtpServer(server, options = {}) {
         if (!Number.isFinite(requestSentMs)) {
           throw new Error('NTP response arrived before request timestamp was recorded');
         }
-        finish(resolve, parseNtpResponse(message, requestSentMs, responseReceivedMs, server));
+        const anchoredReceiveMs = requestSentMs + responseReceivedMonotonicMs - requestSentMonotonicMs;
+        const sample = parseNtpResponse(message, requestSentMs, anchoredReceiveMs, server);
+        finish(resolve, {
+          ...sample,
+          offsetMs: sample.epochMs - responseReceivedMs,
+          sampledAtMs: responseReceivedMs,
+          sampledMonotonicMs: responseReceivedMonotonicMs
+        });
       } catch (error) {
         finish(reject, error);
       }
     });
 
-    socket.connect(port, server, () => {
-      if (settled) {
-        return;
-      }
-
-      expectedRemote = socket.remoteAddress();
-      requestSentMs = Date.now();
-      writeTimestamp(packet, 40, requestSentMs);
-      socket.send(packet, (error) => {
+    try {
+      socket.connect(port, server, (error) => {
+        if (settled) {
+          return;
+        }
         if (error) {
           finish(reject, error);
+          return;
+        }
+        try {
+          expectedRemote = socket.remoteAddress();
+          requestSentMonotonicMs = performance.now();
+          requestSentMs = Date.now();
+          writeTimestamp(packet, 40, requestSentMs);
+          socket.send(packet, (sendError) => {
+            if (sendError) {
+              finish(reject, sendError);
+            }
+          });
+        } catch (connectError) {
+          finish(reject, connectError);
         }
       });
-    });
+    } catch (error) {
+      finish(reject, error);
+    }
   });
 }
 
 async function queryNtpPool(servers, options = {}) {
-  const activeServers = servers.map((server) => server.trim()).filter(Boolean);
+  const activeServers = [...new Set(servers.map((server) => server.trim()).filter(Boolean))];
 
   if (activeServers.length === 0) {
     throw new Error('No NTP servers configured');
@@ -214,7 +239,33 @@ async function queryNtpPool(servers, options = {}) {
     throw new AggregateError(errors, 'No usable NTP response');
   }
 
-  samples.sort((a, b) => {
+  return selectNtpSample(samples);
+}
+
+function median(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function calibrationOffset(sample) {
+  return sample.epochMs - (sample.sampledMonotonicMs ?? sample.sampledAtMs);
+}
+
+function selectNtpSample(samples) {
+  const offsetMedian = median(samples.map(calibrationOffset));
+  const uncertainty = samples.map((sample) => Math.max(5,
+    (Math.max(0, sample.delayMs) + Math.max(0, sample.rootDelayMs || 0)) / 2
+      + Math.max(0, sample.rootDispersionMs || 0)));
+  // A single peer cannot widen the tolerance by advertising excessive error.
+  const sortedUncertainty = uncertainty.sort((a, b) => a - b);
+  const toleranceMs = Math.max(10, sortedUncertainty[Math.floor((samples.length - 1) / 2)] * 2);
+  const agreeing = samples.filter((sample) => Math.abs(calibrationOffset(sample) - offsetMedian) <= toleranceMs);
+  if (agreeing.length <= samples.length / 2) {
+    throw new Error('NTP sources disagree: no majority time consensus');
+  }
+
+  agreeing.sort((a, b) => {
     const delayDiff = Math.max(0, a.delayMs) - Math.max(0, b.delayMs);
     if (delayDiff !== 0) {
       return delayDiff;
@@ -223,12 +274,14 @@ async function queryNtpPool(servers, options = {}) {
   });
 
   return {
-    ...samples[0],
+    ...agreeing[0],
+    consensus: { respondingSources: samples.length, agreeingSources: agreeing.length, toleranceMs },
     candidates: samples.map((sample) => ({
       server: sample.server,
       stratum: sample.stratum,
       delayMs: sample.delayMs,
-      offsetMs: sample.offsetMs
+      offsetMs: sample.offsetMs,
+      accepted: agreeing.includes(sample)
     }))
   };
 }
@@ -240,5 +293,7 @@ module.exports = {
   queryNtpPool,
   queryNtpServer,
   readTimestamp,
+  selectNtpSample,
+  calibrationOffset,
   writeTimestamp
 };

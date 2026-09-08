@@ -10,6 +10,8 @@ It is designed for classroom screens, exam invigilation, meeting rooms, and inte
 - Fullscreen mode that hides controls and keeps only the clock body.
 - Time API backed by one or more configurable NTP sources.
 - Multi-sample frontend sync with RTT filtering and offset smoothing.
+- Monotonic clock progression and safe timer recovery after page reloads.
+- Cross-source NTP consistency checks before selecting a low-delay source.
 - Enhanced `/api/time/sync` endpoint for callers that want server-side multi-sample NTP filtering.
 - Countdown and count-up timer modes.
 - Timer controls for start, stop/end, pause, and reset.
@@ -66,11 +68,13 @@ Useful fields:
 - `offsetMs`: server system clock offset against NTP.
 - `serverProcessingMs`: HTTP request processing time on the server.
 
-Force a fresh backend NTP query:
+Request a backend NTP refresh (subject to the shared minimum sampling interval):
 
 ```text
 /api/time?refresh=1
 ```
+
+Ordinary, forced, and text requests share a `1500 ms` minimum NTP attempt interval (`NTP_MIN_INTERVAL_MS`), including failed attempts. During cooldown they reuse a valid calibration or return the documented stale/system fallback. HTTP responses themselves are not delayed by this cooldown.
 
 ### `GET /api/time/sync`
 
@@ -81,6 +85,10 @@ Runs multiple NTP samples on the server, filters high-delay and outlier samples,
 ```
 
 `samples` can be `1-9`.
+
+Concurrent requests share the active burst, which collects distinct samples. A fresh ordinary sample can count as its first sample. Bursts have a separate `10000 ms` cooldown (`API_SYNC_MIN_INTERVAL_MS`); requests during that interval reuse the last usable burst, so the returned `syncStats.totalSamples` may differ from the requested count. Ordinary refreshes join a running burst.
+
+The `consensus` field reports responding and agreeing source counts. With multiple usable sources, a majority must agree before delay-based selection. Disagreement invokes stale/system fallback; a single responding source remains usable but cannot be cross-checked.
 
 ### `GET /api/time.txt`
 
@@ -106,6 +114,7 @@ Environment=HOST=0.0.0.0
 Environment=PORT=8080
 Environment=TIMEZONE=Asia/Shanghai
 Environment=NTP_SERVERS=<NTP_SERVER_1>,<NTP_SERVER_2>,<NTP_SERVER_3>
+Environment=NTP_MIN_INTERVAL_MS=1500
 Environment=API_SYNC_MIN_INTERVAL_MS=10000
 ```
 
