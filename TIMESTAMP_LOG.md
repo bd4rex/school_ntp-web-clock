@@ -67,6 +67,16 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Verification: 35 regression tests passed across the focused local suites and on the deployment server's Node.js 22 runtime. Browser desktop/mobile/fullscreen, light theme, pause/stop, skewed-clock reload, fallback recovery, and timeout/retry checks passed. Three configured NTP sources agreed in a direct server-side probe.
 - Upload state: candidate tested in a separate `<STAGING_DIR>`; production still on the base commit at this point. See the following release entry for the completed merge/deployment.
 
+### 2026-09-08 08:38:46 CST
+
+- Event: September review fixes merged, pushed to GitHub, and deployed.
+- Repository: `https://github.com/bd4rex/ntp-web-clock.git`
+- Branch: `main`; merged from `codex/september-review-fixes`.
+- Runtime change commit: `782b69a`; merge commit: `b2326d4`.
+- Deployment target: `<DEPLOYMENT_SERVER>`. The installed systemd unit and site-specific NTP configuration were preserved; the previous `a06ef36` deployment was retained for rollback.
+- Verification: 35 regression tests passed on the deployment server's Node.js 22 runtime. Live JSON, burst, text, and health APIs passed; all three configured NTP sources agreed; repeated forced requests reused the acquisition cache. Desktop, mobile, fullscreen, timer recovery, and pause/stop browser checks passed with no console errors or warnings.
+- Version tracking: this release-log-only commit is the final deployment revision. Compare the server's `.deployed-commit` with `git rev-parse main` and the remote `main` branch; runtime files remain those of merge commit `b2326d4`.
+
 ## Handoff Checklist
 
 When switching to another computer:
