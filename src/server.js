@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { URL } = require('node:url');
-const { queryNtpPool } = require('./ntp');
+const { performance } = require('node:perf_hooks');
+const { queryNtpPool, calibrationOffset } = require('./ntp');
 
 const DEFAULT_NTP_SERVERS = [
   'time.cloudflare.com',
@@ -16,18 +17,21 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number.parseInt(process.env.PORT || '8080', 10);
 const NTP_SERVERS = parseServerList(process.env.NTP_SERVERS) || DEFAULT_NTP_SERVERS;
 const NTP_TIMEOUT_MS = readPositiveInt(process.env.NTP_TIMEOUT_MS, 900);
+const NTP_MIN_INTERVAL_MS = readPositiveInt(process.env.NTP_MIN_INTERVAL_MS, 1500);
 const CACHE_MAX_AGE_MS = readPositiveInt(process.env.CACHE_MAX_AGE_MS, 1500);
 const STALE_OK_MS = readPositiveInt(process.env.STALE_OK_MS, 300000);
-const DEFAULT_SYNC_SAMPLE_COUNT = readPositiveInt(process.env.API_SYNC_SAMPLES, 5);
-const API_SYNC_MIN_INTERVAL_MS = readPositiveInt(process.env.API_SYNC_MIN_INTERVAL_MS, 10000);
 const MAX_SYNC_SAMPLE_COUNT = 9;
+const DEFAULT_SYNC_SAMPLE_COUNT = Math.min(MAX_SYNC_SAMPLE_COUNT, readPositiveInt(process.env.API_SYNC_SAMPLES, 5));
+const API_SYNC_MIN_INTERVAL_MS = readPositiveInt(process.env.API_SYNC_MIN_INTERVAL_MS, 10000);
 const DISPLAY_TIMEZONE = process.env.TIMEZONE || process.env.TZ || 'Asia/Shanghai';
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+const SNAPSHOT_MONOTONIC_MS = Symbol('snapshotMonotonicMs');
 
 let cachedNtpSample = null;
 let pendingRefresh = null;
+let lastRefreshAttemptMonotonicMs = -Infinity;
 let pendingBurstRefresh = null;
-let lastBurstAttemptAtMs = 0;
+let lastBurstAttemptMonotonicMs = -Infinity;
 let lastBurstSample = null;
 let lastBurstError = null;
 let lastError = null;
@@ -78,7 +82,7 @@ function weightedAverage(samples) {
   for (const sample of samples) {
     const weight = 1 / Math.max(1, Math.max(0, sample.delayMs));
     totalWeight += weight;
-    weightedSum += sample.offsetMs * weight;
+    weightedSum += sample.calibrationOffsetMs * weight;
   }
 
   return totalWeight > 0 ? weightedSum / totalWeight : null;
@@ -118,6 +122,7 @@ function selectNtpBurstSample(samples, totalSamples) {
       && Number.isFinite(sample.epochMs)
       && Number.isFinite(sample.offsetMs)
       && Number.isFinite(sample.delayMs))
+    .map((sample) => ({ ...sample, calibrationOffsetMs: calibrationOffset(sample) }))
     .sort((a, b) => Math.max(0, a.delayMs) - Math.max(0, b.delayMs));
 
   if (validSamples.length === 0) {
@@ -131,26 +136,27 @@ function selectNtpBurstSample(samples, totalSamples) {
   const delayFiltered = lowJitterSamples.length > 0
     ? lowJitterSamples
     : validSamples.slice(0, Math.min(3, validSamples.length));
-  const offsetMedian = median(delayFiltered.map((sample) => sample.offsetMs));
+  const offsetMedian = median(delayFiltered.map((sample) => sample.calibrationOffsetMs));
   const offsetLimit = Math.max(5, Math.max(0, fastest.delayMs) + 2);
   const stableSamples = offsetMedian === null
     ? delayFiltered
-    : delayFiltered.filter((sample) => Math.abs(sample.offsetMs - offsetMedian) <= offsetLimit);
+    : delayFiltered.filter((sample) => Math.abs(sample.calibrationOffsetMs - offsetMedian) <= offsetLimit);
   const usableSamples = stableSamples.length > 0 ? stableSamples : delayFiltered;
-  const robustOffset = weightedAverage(usableSamples) ?? fastest.offsetMs;
+  const robustOffset = weightedAverage(usableSamples) ?? fastest.calibrationOffsetMs;
   const representative = usableSamples
     .slice()
     .sort((a, b) => {
-      const offsetDiff = Math.abs(a.offsetMs - robustOffset) - Math.abs(b.offsetMs - robustOffset);
+      const offsetDiff = Math.abs(a.calibrationOffsetMs - robustOffset) - Math.abs(b.calibrationOffsetMs - robustOffset);
       return offsetDiff !== 0
         ? offsetDiff
         : Math.max(0, a.delayMs) - Math.max(0, b.delayMs);
     })[0] || fastest;
 
+  const epochMs = (representative.sampledMonotonicMs ?? representative.sampledAtMs) + robustOffset;
   return {
     ...representative,
-    offsetMs: robustOffset,
-    epochMs: representative.sampledAtMs + robustOffset,
+    offsetMs: epochMs - representative.sampledAtMs,
+    epochMs,
     syncStats: {
       totalSamples,
       validSamples: validSamples.length,
@@ -161,9 +167,23 @@ function selectNtpBurstSample(samples, totalSamples) {
   };
 }
 
+function queryFreshNtpPool() {
+  lastRefreshAttemptMonotonicMs = performance.now();
+  return queryNtpPool(NTP_SERVERS, { timeoutMs: NTP_TIMEOUT_MS });
+}
+
 async function refreshNtpSample() {
+  if (pendingBurstRefresh) {
+    return pendingBurstRefresh;
+  }
   if (!pendingRefresh) {
-    pendingRefresh = queryNtpPool(NTP_SERVERS, { timeoutMs: NTP_TIMEOUT_MS })
+    if (performance.now() - lastRefreshAttemptMonotonicMs < NTP_MIN_INTERVAL_MS) {
+      if (!lastError && cachedNtpSample && sampleAgeMs(cachedNtpSample) <= STALE_OK_MS) {
+        return cachedNtpSample;
+      }
+      throw lastError || new Error('NTP refresh is cooling down');
+    }
+    pendingRefresh = queryFreshNtpPool()
       .then((sample) => {
         cachedNtpSample = sample;
         lastError = null;
@@ -186,25 +206,37 @@ function refreshNtpBurstSample(sampleCount) {
     return pendingBurstRefresh;
   }
 
-  const nowMs = Date.now();
-  if (nowMs - lastBurstAttemptAtMs < API_SYNC_MIN_INTERVAL_MS) {
-    if (lastBurstSample) {
+  const nowMonotonicMs = performance.now();
+  if (nowMonotonicMs - lastBurstAttemptMonotonicMs < API_SYNC_MIN_INTERVAL_MS) {
+    if (lastBurstSample && sampleAgeMs(lastBurstSample) <= STALE_OK_MS) {
       return Promise.resolve(lastBurstSample);
     }
-    if (cachedNtpSample && cachedNtpSample.sampledAtMs >= lastBurstAttemptAtMs) {
+    if (cachedNtpSample && cachedNtpSample.sampledMonotonicMs >= lastBurstAttemptMonotonicMs
+      && sampleAgeMs(cachedNtpSample) <= STALE_OK_MS) {
       return Promise.resolve(cachedNtpSample);
     }
     return Promise.reject(lastBurstError || new Error('NTP burst sync is cooling down'));
   }
 
-  lastBurstAttemptAtMs = nowMs;
+  lastBurstAttemptMonotonicMs = nowMonotonicMs;
+  const initialRefresh = pendingRefresh;
   pendingBurstRefresh = (async () => {
     const samples = [];
     const errors = [];
+    let freshSamples = 0;
 
     for (let index = 0; index < sampleCount; index += 1) {
       try {
-        samples.push(await queryNtpPool(NTP_SERVERS, { timeoutMs: NTP_TIMEOUT_MS }));
+        if (index === 0 && initialRefresh) {
+          samples.push(await initialRefresh);
+          freshSamples++;
+        } else if (index === 0 && !lastError && cachedNtpSample
+          && sampleAgeMs(cachedNtpSample) < NTP_MIN_INTERVAL_MS) {
+          samples.push(cachedNtpSample);
+        } else {
+          samples.push(await queryFreshNtpPool());
+          freshSamples++;
+        }
       } catch (error) {
         errors.push(error);
       }
@@ -216,7 +248,7 @@ function refreshNtpBurstSample(sampleCount) {
 
     const selected = selectNtpBurstSample(samples, sampleCount);
 
-    if (!selected) {
+    if (!selected || (freshSamples === 0 && errors.length > 0)) {
       throw new AggregateError(errors, 'No usable NTP burst sample');
     }
 
@@ -239,11 +271,19 @@ function refreshNtpBurstSample(sampleCount) {
   return pendingBurstRefresh;
 }
 
+function sampleAgeMs(sample, nowMs = Date.now(), nowMonotonicMs = performance.now()) {
+  return Math.max(0, Number.isFinite(sample.sampledMonotonicMs)
+    ? nowMonotonicMs - sample.sampledMonotonicMs
+    : nowMs - sample.sampledAtMs);
+}
+
 function snapshotFromSample(sample, nowMs, stale, refreshError) {
-  const elapsedMs = nowMs - sample.sampledAtMs;
+  const nowMonotonicMs = performance.now();
+  const elapsedMs = sampleAgeMs(sample, nowMs, nowMonotonicMs);
   const epochMs = sample.epochMs + elapsedMs;
 
   return {
+    [SNAPSHOT_MONOTONIC_MS]: nowMonotonicMs,
     ok: !stale,
     source: stale ? 'ntp-stale' : 'ntp',
     epochMs,
@@ -253,7 +293,7 @@ function snapshotFromSample(sample, nowMs, stale, refreshError) {
     server: sample.server,
     stratum: sample.stratum,
     referenceId: sample.referenceId,
-    offsetMs: round(sample.offsetMs),
+    offsetMs: round(epochMs - nowMs),
     delayMs: round(sample.delayMs),
     rootDelayMs: round(sample.rootDelayMs),
     rootDispersionMs: round(sample.rootDispersionMs),
@@ -265,12 +305,14 @@ function snapshotFromSample(sample, nowMs, stale, refreshError) {
     respondedAtMs: nowMs,
     serverProcessingMs: 0,
     syncStats: sample.syncStats || null,
+    consensus: sample.consensus || null,
     error: errorToPayload(refreshError)
   };
 }
 
 function localFallbackSnapshot(nowMs, error) {
   return {
+    [SNAPSHOT_MONOTONIC_MS]: performance.now(),
     ok: false,
     source: 'system',
     epochMs: nowMs,
@@ -292,13 +334,15 @@ function localFallbackSnapshot(nowMs, error) {
     respondedAtMs: nowMs,
     serverProcessingMs: 0,
     syncStats: null,
+    consensus: null,
     error: errorToPayload(error)
   };
 }
 
-function attachProcessingTiming(snapshot, requestReceivedMs) {
+function attachProcessingTiming(snapshot, requestReceivedMonotonicMs) {
+  const nowMonotonicMs = performance.now();
   const nowMs = Date.now();
-  const elapsedSinceSnapshotMs = Math.max(0, nowMs - snapshot.respondedAtMs);
+  const elapsedSinceSnapshotMs = Math.max(0, nowMonotonicMs - snapshot[SNAPSHOT_MONOTONIC_MS]);
 
   return {
     ...snapshot,
@@ -307,15 +351,16 @@ function attachProcessingTiming(snapshot, requestReceivedMs) {
     iso: new Date(snapshot.epochMs + elapsedSinceSnapshotMs).toISOString(),
     cacheAgeMs: snapshot.cacheAgeMs + elapsedSinceSnapshotMs,
     respondedAtMs: nowMs,
-    serverProcessingMs: Math.max(0, nowMs - requestReceivedMs)
+    offsetMs: snapshot.source === 'system' ? 0 : round(snapshot.epochMs + elapsedSinceSnapshotMs - nowMs),
+    serverProcessingMs: Math.max(0, nowMonotonicMs - requestReceivedMonotonicMs)
   };
 }
 
 async function getTimeSnapshot(forceRefresh = false) {
   const nowMs = Date.now();
 
-  if (!forceRefresh && cachedNtpSample && nowMs - cachedNtpSample.sampledAtMs <= CACHE_MAX_AGE_MS) {
-    return snapshotFromSample(cachedNtpSample, nowMs, false, null);
+  if (!forceRefresh && cachedNtpSample && sampleAgeMs(cachedNtpSample) <= CACHE_MAX_AGE_MS) {
+    return snapshotFromSample(cachedNtpSample, nowMs, Boolean(lastError), lastError);
   }
 
   try {
@@ -323,7 +368,7 @@ async function getTimeSnapshot(forceRefresh = false) {
     return snapshotFromSample(sample, Date.now(), false, null);
   } catch (error) {
     const fallbackNowMs = Date.now();
-    if (cachedNtpSample && fallbackNowMs - cachedNtpSample.sampledAtMs <= STALE_OK_MS) {
+    if (cachedNtpSample && sampleAgeMs(cachedNtpSample) <= STALE_OK_MS) {
       return snapshotFromSample(cachedNtpSample, fallbackNowMs, true, error);
     }
     return localFallbackSnapshot(fallbackNowMs, error);
@@ -333,10 +378,10 @@ async function getTimeSnapshot(forceRefresh = false) {
 async function getFilteredTimeSnapshot(sampleCount) {
   try {
     const sample = await refreshNtpBurstSample(sampleCount);
-    return snapshotFromSample(sample, Date.now(), false, null);
+    return snapshotFromSample(sample, Date.now(), Boolean(lastError), lastError);
   } catch (error) {
     const fallbackNowMs = Date.now();
-    if (cachedNtpSample && fallbackNowMs - cachedNtpSample.sampledAtMs <= STALE_OK_MS) {
+    if (cachedNtpSample && sampleAgeMs(cachedNtpSample) <= STALE_OK_MS) {
       return snapshotFromSample(cachedNtpSample, fallbackNowMs, true, error);
     }
     return localFallbackSnapshot(fallbackNowMs, error);
@@ -420,8 +465,8 @@ function getContentType(filePath) {
 }
 
 function buildHealthPayload(nowMs = Date.now(), sample = cachedNtpSample, refreshError = lastError) {
-  const sampleAgeMs = sample ? Math.max(0, nowMs - sample.sampledAtMs) : null;
-  const usable = sampleAgeMs !== null && sampleAgeMs <= STALE_OK_MS;
+  const ageMs = sample ? sampleAgeMs(sample, nowMs) : null;
+  const usable = ageMs !== null && ageMs <= STALE_OK_MS;
   const stale = Boolean(sample) && (Boolean(refreshError) || !usable);
 
   return {
@@ -432,6 +477,7 @@ function buildHealthPayload(nowMs = Date.now(), sample = cachedNtpSample, refres
     cacheMaxAgeMs: CACHE_MAX_AGE_MS,
     staleOkMs: STALE_OK_MS,
     ntpTimeoutMs: NTP_TIMEOUT_MS,
+    ntpMinIntervalMs: NTP_MIN_INTERVAL_MS,
     apiSyncSamples: DEFAULT_SYNC_SAMPLE_COUNT,
     apiSyncMaxSamples: MAX_SYNC_SAMPLE_COUNT,
     apiSyncMinIntervalMs: API_SYNC_MIN_INTERVAL_MS
@@ -439,7 +485,7 @@ function buildHealthPayload(nowMs = Date.now(), sample = cachedNtpSample, refres
 }
 
 async function handleRequest(request, response) {
-  const requestReceivedMs = Date.now();
+  const requestReceivedMonotonicMs = performance.now();
   let requestUrl;
 
   try {
@@ -474,14 +520,14 @@ async function handleRequest(request, response) {
   if (requestUrl.pathname === '/api/time') {
     const forceRefresh = requestUrl.searchParams.get('refresh') === '1';
     const snapshot = await getTimeSnapshot(forceRefresh);
-    sendJson(response, 200, attachProcessingTiming(snapshot, requestReceivedMs));
+    sendJson(response, 200, attachProcessingTiming(snapshot, requestReceivedMonotonicMs));
     return;
   }
 
   if (requestUrl.pathname === '/api/time/sync') {
     const sampleCount = readSampleCount(requestUrl.searchParams.get('samples'));
     const snapshot = await getFilteredTimeSnapshot(sampleCount);
-    sendJson(response, 200, attachProcessingTiming(snapshot, requestReceivedMs));
+    sendJson(response, 200, attachProcessingTiming(snapshot, requestReceivedMonotonicMs));
     return;
   }
 

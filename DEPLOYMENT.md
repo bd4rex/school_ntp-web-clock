@@ -42,6 +42,7 @@ Environment=TZ=Asia/Shanghai
 Environment=TIMEZONE=Asia/Shanghai
 Environment=NTP_SERVERS=<NTP_SERVER_1>,<NTP_SERVER_2>,<NTP_SERVER_3>
 Environment=NTP_TIMEOUT_MS=900
+Environment=NTP_MIN_INTERVAL_MS=1500
 Environment=CACHE_MAX_AGE_MS=1500
 Environment=STALE_OK_MS=300000
 Environment=API_SYNC_SAMPLES=5
@@ -56,6 +57,7 @@ Environment=API_SYNC_MIN_INTERVAL_MS=10000
 | `TIMEZONE` | Timezone reported by the API | Usually matches `TZ` |
 | `NTP_SERVERS` | Comma-separated NTP sources | Replace with reachable internal or public NTP hosts |
 | `NTP_TIMEOUT_MS` | Per-source NTP timeout | Internal networks can use `500-900`; public networks may need `1000-1500` |
+| `NTP_MIN_INTERVAL_MS` | Minimum interval between ordinary/forced NTP attempts, including failures | Default `1500`; bounded burst sampling has its own cooldown |
 | `CACHE_MAX_AGE_MS` | Fresh NTP cache duration | Recommended `1500` for web clock usage |
 | `STALE_OK_MS` | How long to reuse the latest NTP calibration after temporary NTP failure | Recommended `300000` |
 | `API_SYNC_SAMPLES` | Default samples for `/api/time/sync` | Recommended `5` |
@@ -128,6 +130,8 @@ npm test
 systemctl --user restart ntp-web-clock.service
 systemctl --user status ntp-web-clock.service
 ```
+
+Preserve the installed systemd unit and site-specific NTP configuration when replacing application files. The repository unit contains generic example settings.
 
 If uploading packaged files instead of using Git, keep the previous version:
 
@@ -205,6 +209,8 @@ server {
 - Browser clock shows `NTP 已同步` after successful sync.
 - Fullscreen mode hides controls and keeps the clock body visible.
 - Mobile timer layout has no horizontal overflow.
+- A running timer survives a reload with a skewed client clock and resumes after API calibration.
+- Paused count-up timers can be stopped while preserving the result.
 
 ## Troubleshooting
 

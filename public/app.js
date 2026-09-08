@@ -39,6 +39,8 @@ const DEFAULT_COUNTDOWN_MINUTES = 90;
 const COUNTDOWN_WARNING_MS = 5 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const SYNC_INTERVAL_MS = 10000;
+const REQUEST_TIMEOUT_MS = 3000;
+const SYNC_ROUND_TIMEOUT_MS = 8000;
 const AUTO_SYNC_SAMPLES = 5;
 const MANUAL_SYNC_SAMPLES = 7;
 const OFFSET_HISTORY_LIMIT = 5;
@@ -46,6 +48,7 @@ const LARGE_OFFSET_JUMP_MS = 400;
 
 const state = {
   clockOffsetMs: 0,
+  calibrationOffsetMs: null,
   hasSynced: false,
   source: 'pending',
   server: null,
@@ -56,9 +59,13 @@ const state = {
   offsetHistory: [],
   timezone: 'Asia/Shanghai',
   syncTimer: null,
+  syncPromise: null,
+  restoringTimer: false,
+  timerAnchor: null,
   displayMode: 'clock',
   countdown: {
     type: 'countdown',
+    targetMode: 'duration',
     status: 'idle',
     durationMs: DEFAULT_COUNTDOWN_MINUTES * 60 * 1000,
     remainingMs: DEFAULT_COUNTDOWN_MINUTES * 60 * 1000,
@@ -89,7 +96,15 @@ function monotonicEpochMs() {
 }
 
 function correctedNowMs() {
-  return Date.now() + state.clockOffsetMs;
+  return monotonicEpochMs() + state.clockOffsetMs;
+}
+
+function timerNowMs() {
+  return monotonicEpochMs() + (state.calibrationOffsetMs ?? state.clockOffsetMs);
+}
+
+function isNtpSource(source) {
+  return source === 'ntp' || source === 'ntp-stale';
 }
 
 function formatSignedMs(value) {
@@ -270,6 +285,18 @@ function setStatus(status, text) {
 }
 
 function saveCountdown() {
+  if (state.countdown.status === 'running' && !state.restoringTimer) {
+    state.countdown.epochBasis = state.calibrationOffsetMs === null ? 'local' : 'ntp';
+    if (isCountupTimer()) {
+      state.countdown.elapsedMs = getTimerElapsedMs();
+      state.countdown.startedAtMs = timerNowMs() - state.countdown.elapsedMs;
+    } else {
+      state.countdown.remainingMs = getCountdownRemainingMs();
+      if (state.countdown.targetMode !== 'end-time') {
+        state.countdown.endAtMs = timerNowMs() + state.countdown.remainingMs;
+      }
+    }
+  }
   const payload = {
     displayMode: state.displayMode,
     countdown: state.countdown
@@ -300,6 +327,8 @@ function loadCountdown() {
       : 'idle';
 
     state.countdown.type = type;
+    state.countdown.targetMode = countdown.targetMode === 'end-time' ? 'end-time' : 'duration';
+    state.countdown.epochBasis = countdown.epochBasis === 'local' ? 'local' : 'ntp';
     if (Number.isFinite(durationMs) && durationMs >= 60000) {
       state.countdown.durationMs = durationMs;
     }
@@ -318,11 +347,40 @@ function loadCountdown() {
     if (state.countdown.type === 'countup' && state.countdown.status === 'running' && !state.countdown.startedAtMs) {
       state.countdown.status = 'paused';
     }
+    // A provisional local deadline cannot be compared with a later NTP epoch.
+    if (state.countdown.status === 'running' && state.countdown.epochBasis === 'local') {
+      state.countdown.status = 'paused';
+      state.countdown.endAtMs = null;
+      state.countdown.startedAtMs = null;
+    }
   } catch {
     state.countdown.remainingMs = state.countdown.durationMs;
   }
 
   elements.durationInput.value = String(Math.round(state.countdown.durationMs / 60000));
+  state.restoringTimer = state.countdown.status === 'running';
+}
+
+function anchorTimer() {
+  state.timerAnchor = {
+    atMs: performance.now(),
+    valueMs: isCountupTimer() ? state.countdown.elapsedMs : state.countdown.remainingMs
+  };
+}
+
+function restoreTimerAfterSync() {
+  if (!state.restoringTimer || state.calibrationOffsetMs === null) {
+    return;
+  }
+
+  const nowMs = timerNowMs();
+  if (isCountupTimer()) {
+    state.countdown.elapsedMs = Math.max(0, nowMs - state.countdown.startedAtMs);
+  } else {
+    state.countdown.remainingMs = Math.max(0, state.countdown.endAtMs - nowMs);
+  }
+  state.restoringTimer = false;
+  anchorTimer();
 }
 
 function setDisplayMode(mode) {
@@ -335,6 +393,8 @@ function setDisplayMode(mode) {
 }
 
 function resetTimerState() {
+  state.restoringTimer = false;
+  state.timerAnchor = null;
   state.countdown.status = 'idle';
   state.countdown.endAtMs = null;
   state.countdown.startedAtMs = null;
@@ -363,16 +423,21 @@ function readDurationMs() {
 }
 
 function getCountdownRemainingMs() {
-  if (state.countdown.status === 'running' && Number.isFinite(state.countdown.endAtMs)) {
-    return Math.max(0, state.countdown.endAtMs - correctedNowMs());
+  if (state.countdown.status === 'running' && !state.restoringTimer) {
+    if (state.countdown.targetMode === 'end-time' && Number.isFinite(state.countdown.endAtMs)) {
+      return Math.max(0, state.countdown.endAtMs - timerNowMs());
+    }
+    if (state.timerAnchor && !isCountupTimer()) {
+      return Math.max(0, state.timerAnchor.valueMs - (performance.now() - state.timerAnchor.atMs));
+    }
   }
 
   return Math.max(0, state.countdown.remainingMs);
 }
 
 function getTimerElapsedMs() {
-  if (state.countdown.status === 'running' && Number.isFinite(state.countdown.startedAtMs)) {
-    return Math.max(0, correctedNowMs() - state.countdown.startedAtMs);
+  if (state.countdown.status === 'running' && !state.restoringTimer && state.timerAnchor && isCountupTimer()) {
+    return Math.max(0, state.timerAnchor.valueMs + performance.now() - state.timerAnchor.atMs);
   }
 
   return Math.max(0, state.countdown.elapsedMs);
@@ -394,12 +459,16 @@ function setCountdownDuration(minutes) {
 }
 
 function startCountdown(remainingMs = null) {
+  if (state.restoringTimer) {
+    return;
+  }
   if (isCountupTimer()) {
     const elapsedMs = state.countdown.status === 'paused' ? state.countdown.elapsedMs : 0;
     state.countdown.elapsedMs = elapsedMs;
-    state.countdown.startedAtMs = correctedNowMs() - elapsedMs;
+    state.countdown.startedAtMs = timerNowMs() - elapsedMs;
     state.countdown.endAtMs = null;
     state.countdown.status = 'running';
+    anchorTimer();
     setDisplayMode('timer');
     saveCountdown();
     return;
@@ -409,27 +478,30 @@ function startCountdown(remainingMs = null) {
 
   state.countdown.durationMs = remainingMs === null ? durationMs : state.countdown.durationMs;
   state.countdown.remainingMs = durationMs;
-  state.countdown.endAtMs = correctedNowMs() + durationMs;
+  state.countdown.targetMode = 'duration';
+  state.countdown.endAtMs = timerNowMs() + durationMs;
   state.countdown.status = durationMs > 0 ? 'running' : 'finished';
+  anchorTimer();
   setDisplayMode('timer');
   saveCountdown();
 }
 
 function startCountdownToEndTime() {
-  if (isCountupTimer()) {
+  if (isCountupTimer() || state.calibrationOffsetMs === null || state.restoringTimer) {
     return;
   }
 
-  const targetMs = beijingTimeTodayEpochMs(elements.endTimeInput.value, correctedNowMs());
+  const targetMs = beijingTimeTodayEpochMs(elements.endTimeInput.value, timerNowMs());
   if (!targetMs) {
     elements.endTimeInput.focus();
     return;
   }
 
-  const remainingMs = Math.max(0, targetMs - correctedNowMs());
+  const remainingMs = Math.max(0, targetMs - timerNowMs());
   state.countdown.durationMs = remainingMs;
   state.countdown.remainingMs = remainingMs;
   state.countdown.endAtMs = targetMs;
+  state.countdown.targetMode = 'end-time';
   state.countdown.status = remainingMs > 0 ? 'running' : 'finished';
   elements.durationInput.value = String(Math.max(1, Math.round(remainingMs / 60000)));
   setDisplayMode('timer');
@@ -437,7 +509,7 @@ function startCountdownToEndTime() {
 }
 
 function pauseCountdown() {
-  if (state.countdown.status !== 'running') {
+  if (state.countdown.status !== 'running' || state.restoringTimer) {
     return;
   }
 
@@ -454,6 +526,8 @@ function pauseCountdown() {
 }
 
 function resetCountdown() {
+  state.restoringTimer = false;
+  state.timerAnchor = null;
   if (isCountupTimer()) {
     state.countdown.elapsedMs = 0;
     state.countdown.startedAtMs = null;
@@ -471,7 +545,7 @@ function resetCountdown() {
 }
 
 function finishCountdown() {
-  if (state.countdown.status !== 'running') {
+  if (!['running', 'paused'].includes(state.countdown.status) || state.restoringTimer) {
     return;
   }
 
@@ -500,17 +574,19 @@ function updateCountdownPanel(remainingMs) {
   elements.timerCountupButton.classList.toggle('active', countup);
   document.body.classList.toggle('timer-countup', countup);
   elements.timerEndButton.textContent = countup ? '停止' : '结束';
-  elements.timerEndButton.disabled = !isRunning;
-  elements.countdownEndTimeButton.disabled = countup;
+  elements.timerEndButton.disabled = (!isRunning && !isPaused) || state.restoringTimer;
+  elements.countdownEndTimeButton.disabled = countup || state.calibrationOffsetMs === null || state.restoringTimer;
 
   elements.countdownStartButton.textContent = isPaused ? '继续' : isRunning ? (countup ? '计时中' : '进行中') : '开始';
   elements.countdownStartButton.disabled = isRunning;
-  elements.countdownPauseButton.disabled = !isRunning;
+  elements.countdownPauseButton.disabled = !isRunning || state.restoringTimer;
   elements.countdownResetButton.disabled = countup
     ? status === 'idle' && elapsedMs === 0
     : status === 'idle' && remainingMs === state.countdown.durationMs;
 
-  if (countup && isRunning) {
+  if (state.restoringTimer) {
+    elements.countdownStateText.textContent = '正在恢复计时';
+  } else if (countup && isRunning) {
     elements.countdownStateText.textContent = `正计时中 · 已计 ${formatCountup(elapsedMs)}`;
   } else if (countup && isPaused) {
     elements.countdownStateText.textContent = `已暂停 · 已计 ${formatCountup(elapsedMs)}`;
@@ -548,7 +624,7 @@ function renderClock() {
   let countdownRemainingMs = getCountdownRemainingMs();
   const timerElapsedMs = getTimerElapsedMs();
 
-  if (!countup && state.countdown.status === 'running' && countdownRemainingMs <= 0) {
+  if (!countup && !state.restoringTimer && state.countdown.status === 'running' && countdownRemainingMs <= 0) {
     finishCountdown();
     countdownRemainingMs = 0;
   }
@@ -561,7 +637,12 @@ function renderClock() {
     : formatDurationLabel(state.countdown.durationMs);
 
   if (state.displayMode === 'timer') {
-    if (countup) {
+    if (state.restoringTimer) {
+      setClockText('--:--:--');
+      elements.dateLine.textContent = countup ? '正计时' : '倒计时';
+      elements.timezoneLine.textContent = '等待时间同步';
+      elements.secondsFill.style.width = '0%';
+    } else if (countup) {
       setClockText(formatCountup(timerElapsedMs));
       elements.dateLine.textContent = '正计时';
       elements.timezoneLine.textContent = state.countdown.status === 'running'
@@ -607,9 +688,14 @@ function updateStatusPanel(data) {
 }
 
 function applyClockSample(sample) {
+  const calibrated = isNtpSource(sample.data.source);
+  const sourceChanged = calibrated !== isNtpSource(state.source);
+  if (sourceChanged) {
+    state.offsetHistory = [];
+  }
   const nextOffset = updateOffsetHistory(sample.clientOffsetMs);
 
-  if (!state.hasSynced || Math.abs(nextOffset - state.clockOffsetMs) > LARGE_OFFSET_JUMP_MS) {
+  if (!state.hasSynced || sourceChanged || Math.abs(nextOffset - state.clockOffsetMs) > LARGE_OFFSET_JUMP_MS) {
     state.clockOffsetMs = nextOffset;
   } else {
     state.clockOffsetMs = state.clockOffsetMs * 0.65 + nextOffset * 0.35;
@@ -621,7 +707,12 @@ function applyClockSample(sample) {
   state.ntpDelayMs = sample.data.delayMs;
   state.rttMs = sample.networkRttMs;
   state.serverOffsetMs = sample.data.offsetMs;
-  state.lastSyncAtMs = Date.now();
+  state.lastSyncAtMs = correctedNowMs();
+  if (calibrated) {
+    state.calibrationOffsetMs = state.clockOffsetMs;
+  }
+  restoreTimerAfterSync();
+  saveCountdown();
   updateStatusPanel(sample.data);
 
   if (sample.data.source === 'ntp') {
@@ -633,18 +724,30 @@ function applyClockSample(sample) {
   }
 }
 
-async function takeClockSample(forceRefresh = false) {
+async function takeClockSample(forceRefresh = false, timeoutMs = REQUEST_TIMEOUT_MS) {
   const startedAt = monotonicEpochMs();
   const url = forceRefresh ? '/api/time?refresh=1' : '/api/time';
-  const response = await fetch(url, { cache: 'no-store' });
-  const data = await response.json();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let data;
+  try {
+    const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`Time API returned HTTP ${response.status}`);
+    }
+    data = await response.json();
+    if (!Number.isFinite(data.epochMs)) {
+      throw new Error('Time API returned an invalid timestamp');
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
   const endedAt = monotonicEpochMs();
   const rttMs = endedAt - startedAt;
   const serverProcessingMs = Number.isFinite(data.serverProcessingMs)
     ? Math.max(0, data.serverProcessingMs)
     : 0;
   const networkRttMs = Math.max(0, rttMs - serverProcessingMs);
-  const clientReceiveMs = Date.now();
   const serverAtClientReceiveMs = data.epochMs + networkRttMs / 2;
 
   return {
@@ -652,12 +755,12 @@ async function takeClockSample(forceRefresh = false) {
     rttMs,
     networkRttMs,
     serverProcessingMs,
-    clientOffsetMs: serverAtClientReceiveMs - clientReceiveMs
+    clientOffsetMs: serverAtClientReceiveMs - endedAt
   };
 }
 
 function selectClockSample(samples) {
-  const validSamples = samples
+  const availableSamples = samples
     .filter((sample) => sample
       && sample.data
       && Number.isFinite(sample.data.epochMs)
@@ -665,9 +768,13 @@ function selectClockSample(samples) {
       && Number.isFinite(sample.networkRttMs))
     .sort((a, b) => a.networkRttMs - b.networkRttMs);
 
-  if (validSamples.length === 0) {
+  if (availableSamples.length === 0) {
     return null;
   }
+
+  const sourceRank = (sample) => sample.data.source === 'ntp' ? 0 : sample.data.source === 'ntp-stale' ? 1 : 2;
+  const bestRank = Math.min(...availableSamples.map(sourceRank));
+  const validSamples = availableSamples.filter((sample) => sourceRank(sample) === bestRank);
 
   const fastest = validSamples[0];
   const medianRtt = median(validSamples.map((sample) => sample.networkRttMs)) ?? fastest.networkRttMs;
@@ -705,12 +812,22 @@ function selectClockSample(samples) {
   };
 }
 
-async function syncClock(options = {}) {
+function syncClock(options = {}) {
+  if (!state.syncPromise) {
+    state.syncPromise = performClockSync(options).finally(() => {
+      state.syncPromise = null;
+    });
+  }
+  return state.syncPromise;
+}
+
+async function performClockSync(options) {
   const forceRefresh = options.forceRefresh === true;
   const showPending = options.showPending !== false;
   const sampleCount = options.samples || 3;
   const samples = [];
   const errors = [];
+  const deadlineMs = performance.now() + SYNC_ROUND_TIMEOUT_MS;
 
   elements.syncButton.disabled = true;
   if (showPending) {
@@ -719,10 +836,15 @@ async function syncClock(options = {}) {
 
   try {
     for (let index = 0; index < sampleCount; index += 1) {
+      const remainingMs = deadlineMs - performance.now();
+      if (remainingMs <= 0) {
+        break;
+      }
       try {
-        samples.push(await takeClockSample(forceRefresh && index === 0));
+        samples.push(await takeClockSample(forceRefresh && index === 0, Math.min(REQUEST_TIMEOUT_MS, remainingMs)));
       } catch (error) {
         errors.push(error);
+        break;
       }
 
       if (index < sampleCount - 1) {

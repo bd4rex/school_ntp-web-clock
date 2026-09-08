@@ -11,7 +11,7 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 | Repository | `https://github.com/bd4rex/ntp-web-clock.git` |
 | Default branch | `main` |
 | Visibility at first upload | `private` |
-| Local project directory | `/Users/bd4rex/Documents/New project/ntp-web-clock` |
+| Local project directory | `<LOCAL_PROJECT_DIR>` |
 | Runtime config policy | Internal NTP hosts, server IPs, usernames, and deploy paths are represented with placeholders in committed files |
 
 ## Entries
@@ -56,6 +56,16 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Deployment target: `<DEPLOYMENT_SERVER>` using the existing server-specific systemd unit and NTP configuration.
 - Validation: remote 7/7 tests passed; `/api/time` and `/api/health` returned fresh NTP data; hostile Host request did not stop the service; desktop, mobile, count-up, countdown, and fullscreen UI checks passed.
 - Version marker: deployment directory contains `.deployed-commit` for cross-machine comparison.
+
+### 2026-09-08 08:29:25 CST
+
+- Event: September review remediation prepared for merge and deployment.
+- Repository: `https://github.com/bd4rex/ntp-web-clock.git`
+- Branch: `codex/september-review-fixes`; target branch: `main`.
+- Base commit: `a06ef36`.
+- Changes: late DNS/connect error handling; monotonic NTP/API/browser timing; safe calibrated and provisional timer recovery; NTP source consensus; browser sync timeout/coalescing; ordinary/forced/burst acquisition limits; paused timer stop; deployment and algorithm documentation.
+- Verification: 35 regression tests passed across the focused local suites and on the deployment server's Node.js 22 runtime. Browser desktop/mobile/fullscreen, light theme, pause/stop, skewed-clock reload, fallback recovery, and timeout/retry checks passed. Three configured NTP sources agreed in a direct server-side probe.
+- Upload state: candidate tested in a separate `<STAGING_DIR>`; production still on the base commit at this point. See the following release entry for the completed merge/deployment.
 
 ## Handoff Checklist
 
