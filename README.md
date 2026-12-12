@@ -67,6 +67,7 @@ Useful fields:
 - `delayMs`: server-to-NTP UDP round-trip delay.
 - `offsetMs`: server system clock offset against NTP.
 - `serverProcessingMs`: HTTP request processing time on the server.
+- `staleOkMs` and `cacheAgeMs`: maximum calibration lifetime and current sample age, in milliseconds, for NTP-based responses.
 
 Request a backend NTP refresh (subject to the shared minimum sampling interval):
 
@@ -86,7 +87,9 @@ Runs multiple NTP samples on the server, filters high-delay and outlier samples,
 
 `samples` can be `1-9`.
 
-Concurrent requests share the active burst, which collects distinct samples. A fresh ordinary sample can count as its first sample. Bursts have a separate `10000 ms` cooldown (`API_SYNC_MIN_INTERVAL_MS`); requests during that interval reuse the last usable burst, so the returned `syncStats.totalSamples` may differ from the requested count. Ordinary refreshes join a running burst.
+Concurrent enhanced requests share the active burst. A fresh ordinary sample can count as its first sample. Bursts have a separate `10000 ms` cooldown (`API_SYNC_MIN_INTERVAL_MS`). During that interval the returned `syncStats.totalSamples` may differ from the requested count. Ordinary requests can use a fresh result or share one pool query while the burst continues.
+
+The browser and enhanced API require a strict majority of valid offsets to agree before averaging. Split samples leave the last trusted calibration intact. The browser shows when it is relying on that calibration or when it has expired, including in fullscreen.
 
 The `consensus` field reports responding and agreeing source counts. With multiple usable sources, a majority must agree before delay-based selection. Disagreement invokes stale/system fallback; a single responding source remains usable but cannot be cross-checked.
 

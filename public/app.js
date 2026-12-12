@@ -45,10 +45,16 @@ const AUTO_SYNC_SAMPLES = 5;
 const MANUAL_SYNC_SAMPLES = 7;
 const OFFSET_HISTORY_LIMIT = 5;
 const LARGE_OFFSET_JUMP_MS = 400;
+const DEFAULT_STALE_OK_MS = 300000;
 
 const state = {
   clockOffsetMs: 0,
   calibrationOffsetMs: null,
+  calibrationExpiresAt: 0,
+  calibratedWallGap: 0,
+  syncFailed: false,
+  storageAvailable: true,
+  timerRecord: null,
   hasSynced: false,
   source: 'pending',
   server: null,
@@ -105,6 +111,24 @@ function timerNowMs() {
 
 function isNtpSource(source) {
   return source === 'ntp' || source === 'ntp-stale';
+}
+
+function hasValidCalibration() {
+  if (!isNtpSource(state.source) || state.calibrationOffsetMs === null) return false;
+  const now = performance.now();
+  // A long suspension can pause performance.now(). Require a new sample on wake.
+  return now < state.calibrationExpiresAt
+    && Date.now() - now - state.calibratedWallGap < 1000;
+}
+
+function clockSourceLabel() {
+  if (isNtpSource(state.source)) {
+    if (!hasValidCalibration()) return '校准已过期';
+    if (state.syncFailed || state.source === 'ntp-stale') return '沿用最近校准';
+    return 'NTP 校准';
+  }
+  if (state.syncFailed) return '同步失败';
+  return state.source === 'system' ? '服务器时间' : '本机时间';
 }
 
 function formatSignedMs(value) {
@@ -246,11 +270,17 @@ function beijingTimeTodayEpochMs(timeValue, nowMs) {
     0
   );
 
-  if (targetMs <= nowMs + 1000) {
+  if (targetMs <= nowMs) {
     targetMs += ONE_DAY_MS;
   }
 
   return targetMs;
+}
+
+function endTimeLabel(endAtMs) {
+  const day = (ms) => Math.floor((ms + 8 * 3600000) / ONE_DAY_MS);
+  const prefix = day(endAtMs) > day(timerNowMs()) ? '次日结束' : '结束';
+  return `${prefix} ${timeFormatter.format(new Date(endAtMs))}`;
 }
 
 function fitClockText() {
@@ -284,9 +314,38 @@ function setStatus(status, text) {
   elements.syncStatusText.textContent = text;
 }
 
+function readStorage(key) {
+  if (!state.storageAvailable) return null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    state.storageAvailable = false;
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  if (!state.storageAvailable) return;
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    state.storageAvailable = false;
+  }
+}
+
+function reloadChangedTimer() {
+  const record = readStorage(COUNTDOWN_STORAGE_KEY);
+  if (!state.storageAvailable || record === state.timerRecord) return false;
+  loadCountdown(record);
+  restoreTimerAfterSync();
+  return true;
+}
+
 function saveCountdown() {
+  // A storage notification from another tab may still be queued.
+  if (reloadChangedTimer()) return;
   if (state.countdown.status === 'running' && !state.restoringTimer) {
-    state.countdown.epochBasis = state.calibrationOffsetMs === null ? 'local' : 'ntp';
+    state.countdown.epochBasis = hasValidCalibration() ? 'ntp' : 'local';
     if (isCountupTimer()) {
       state.countdown.elapsedMs = getTimerElapsedMs();
       state.countdown.startedAtMs = timerNowMs() - state.countdown.elapsedMs;
@@ -297,24 +356,15 @@ function saveCountdown() {
       }
     }
   }
-  const payload = {
-    displayMode: state.displayMode,
-    countdown: state.countdown
-  };
-  localStorage.setItem(COUNTDOWN_STORAGE_KEY, JSON.stringify(payload));
-  localStorage.setItem(MODE_STORAGE_KEY, state.displayMode);
+  state.timerRecord = JSON.stringify({ countdown: state.countdown });
+  writeStorage(COUNTDOWN_STORAGE_KEY, state.timerRecord);
 }
 
-function loadCountdown() {
-  const savedMode = localStorage.getItem(MODE_STORAGE_KEY);
-  if (savedMode === 'clock') {
-    state.displayMode = 'clock';
-  } else if (savedMode === 'countdown' || savedMode === 'timer') {
-    state.displayMode = 'timer';
-  }
-
+function loadCountdown(record = readStorage(COUNTDOWN_STORAGE_KEY)) {
+  state.timerRecord = record;
+  state.timerAnchor = null;
   try {
-    const saved = JSON.parse(localStorage.getItem(COUNTDOWN_STORAGE_KEY) || '{}');
+    const saved = JSON.parse(record || '{}');
     const countdown = saved.countdown || {};
     const type = countdown.type === 'countup' ? 'countup' : 'countdown';
     const durationMs = Number(countdown.durationMs);
@@ -329,7 +379,7 @@ function loadCountdown() {
     state.countdown.type = type;
     state.countdown.targetMode = countdown.targetMode === 'end-time' ? 'end-time' : 'duration';
     state.countdown.epochBasis = countdown.epochBasis === 'local' ? 'local' : 'ntp';
-    if (Number.isFinite(durationMs) && durationMs >= 60000) {
+    if (Number.isFinite(durationMs) && durationMs > 0) {
       state.countdown.durationMs = durationMs;
     }
     if (Number.isFinite(remainingMs) && remainingMs >= 0) {
@@ -357,19 +407,36 @@ function loadCountdown() {
     state.countdown.remainingMs = state.countdown.durationMs;
   }
 
-  elements.durationInput.value = String(Math.round(state.countdown.durationMs / 60000));
+  elements.durationInput.value = String(Math.max(1, Math.round(state.countdown.durationMs / 60000)));
   state.restoringTimer = state.countdown.status === 'running';
 }
 
 function anchorTimer() {
   state.timerAnchor = {
     atMs: performance.now(),
+    wallGapMs: Date.now() - performance.now(),
+    calibrationMs: hasValidCalibration() ? state.calibrationOffsetMs : null,
     valueMs: isCountupTimer() ? state.countdown.elapsedMs : state.countdown.remainingMs
   };
 }
 
+function compensateSleep() {
+  const anchor = state.timerAnchor;
+  if (!anchor || state.restoringTimer || state.countdown.status !== 'running') return;
+  const wallGapMs = Date.now() - performance.now();
+  const missingMs = state.calibrationOffsetMs - anchor.calibrationMs;
+  const wallChangeMs = wallGapMs - anchor.wallGapMs;
+  // Both NTP and the wall clock must confirm a gap in the monotonic clock.
+  if (anchor.calibrationMs !== null && missingMs > LARGE_OFFSET_JUMP_MS
+    && wallChangeMs > LARGE_OFFSET_JUMP_MS && Math.abs(missingMs - wallChangeMs) < LARGE_OFFSET_JUMP_MS) {
+    anchor.valueMs += isCountupTimer() ? missingMs : -missingMs;
+  }
+  anchor.wallGapMs = wallGapMs;
+  anchor.calibrationMs = state.calibrationOffsetMs;
+}
+
 function restoreTimerAfterSync() {
-  if (!state.restoringTimer || state.calibrationOffsetMs === null) {
+  if (!state.restoringTimer || !hasValidCalibration()) {
     return;
   }
 
@@ -383,13 +450,13 @@ function restoreTimerAfterSync() {
   anchorTimer();
 }
 
-function setDisplayMode(mode) {
+function setDisplayMode(mode, persist = true) {
   state.displayMode = mode === 'timer' || mode === 'countdown' ? 'timer' : 'clock';
   document.body.classList.toggle('countdown-mode', state.displayMode === 'timer');
   elements.clockModeButton.classList.toggle('active', state.displayMode === 'clock');
   elements.countdownModeButton.classList.toggle('active', state.displayMode === 'timer');
   elements.countdownPanel.hidden = state.displayMode !== 'timer';
-  saveCountdown();
+  if (persist) writeStorage(MODE_STORAGE_KEY, state.displayMode);
 }
 
 function resetTimerState() {
@@ -444,16 +511,15 @@ function getTimerElapsedMs() {
 }
 
 function setCountdownDuration(minutes) {
+  if (state.countdown.status === 'running') return;
   const safeMinutes = Number.isFinite(minutes) ? minutes : DEFAULT_COUNTDOWN_MINUTES;
   const durationMs = Math.min(999, Math.max(1, safeMinutes)) * 60 * 1000;
   state.countdown.durationMs = durationMs;
   elements.durationInput.value = String(Math.round(durationMs / 60000));
 
-  if (state.countdown.status !== 'running') {
-    state.countdown.status = 'idle';
-    state.countdown.remainingMs = durationMs;
-    state.countdown.endAtMs = null;
-  }
+  state.countdown.status = 'idle';
+  state.countdown.remainingMs = durationMs;
+  state.countdown.endAtMs = null;
 
   saveCountdown();
 }
@@ -487,17 +553,19 @@ function startCountdown(remainingMs = null) {
 }
 
 function startCountdownToEndTime() {
-  if (isCountupTimer() || state.calibrationOffsetMs === null || state.restoringTimer) {
+  if (isCountupTimer() || !hasValidCalibration() || state.countdown.status === 'running') {
     return;
   }
 
-  const targetMs = beijingTimeTodayEpochMs(elements.endTimeInput.value, timerNowMs());
+  const nowMs = timerNowMs();
+  const targetMs = beijingTimeTodayEpochMs(elements.endTimeInput.value, nowMs);
   if (!targetMs) {
     elements.endTimeInput.focus();
     return;
   }
 
-  const remainingMs = Math.max(0, targetMs - timerNowMs());
+  const remainingMs = Math.max(0, targetMs - nowMs);
+  state.timerAnchor = null;
   state.countdown.durationMs = remainingMs;
   state.countdown.remainingMs = remainingMs;
   state.countdown.endAtMs = targetMs;
@@ -575,7 +643,9 @@ function updateCountdownPanel(remainingMs) {
   document.body.classList.toggle('timer-countup', countup);
   elements.timerEndButton.textContent = countup ? '停止' : '结束';
   elements.timerEndButton.disabled = (!isRunning && !isPaused) || state.restoringTimer;
-  elements.countdownEndTimeButton.disabled = countup || state.calibrationOffsetMs === null || state.restoringTimer;
+  elements.countdownEndTimeButton.disabled = countup || !hasValidCalibration() || isRunning;
+  elements.durationInput.disabled = isRunning;
+  elements.endTimeInput.disabled = isRunning;
 
   elements.countdownStartButton.textContent = isPaused ? '继续' : isRunning ? (countup ? '计时中' : '进行中') : '开始';
   elements.countdownStartButton.disabled = isRunning;
@@ -609,15 +679,21 @@ function updateCountdownPanel(remainingMs) {
     : countup
     ? ''
     : endAtMs
-    ? `结束 ${timeFormatter.format(new Date(endAtMs))}`
+    ? endTimeLabel(endAtMs)
     : '--';
 
+  if (!state.storageAvailable) elements.countdownEndText.textContent = '刷新后无法恢复';
   for (const button of elements.presetButtons) {
+    button.disabled = isRunning;
     button.classList.toggle('active', Number(button.dataset.minutes) === durationMinutes);
   }
 }
 
 function renderClock() {
+  if (isNtpSource(state.source) && !hasValidCalibration() && elements.syncStatusText.textContent !== '校准已过期') {
+    state.syncFailed = true;
+    setStatus('failed', '校准已过期');
+  }
   const now = new Date(correctedNowMs());
   const seconds = now.getSeconds() + now.getMilliseconds() / 1000;
   const countup = isCountupTimer();
@@ -633,7 +709,7 @@ function renderClock() {
     ? ((state.countdown.durationMs - countdownRemainingMs) / state.countdown.durationMs) * 100
     : 100;
   const countdownDetail = state.countdown.endAtMs
-    ? `结束 ${timeFormatter.format(new Date(state.countdown.endAtMs))}`
+    ? endTimeLabel(state.countdown.endAtMs)
     : formatDurationLabel(state.countdown.durationMs);
 
   if (state.displayMode === 'timer') {
@@ -651,16 +727,17 @@ function renderClock() {
       elements.secondsFill.style.width = `${Math.min(100, Math.max(0, (timerElapsedMs % 60000) / 600))}%`;
     } else {
       setClockText(formatCountdown(countdownRemainingMs));
-      elements.dateLine.textContent = state.countdown.status === 'finished' ? '倒计时结束' : '倒计时';
+      const holdover = state.countdown.status === 'running' && state.countdown.targetMode === 'end-time'
+        && (state.source !== 'ntp' || state.syncFailed || !hasValidCalibration());
+      elements.dateLine.textContent = state.countdown.status === 'finished' ? '倒计时结束'
+        : holdover ? '倒计时 · ' + (hasValidCalibration() ? '沿用校准' : '校准失效') : '倒计时';
       elements.timezoneLine.textContent = countdownDetail;
       elements.secondsFill.style.width = `${Math.min(100, Math.max(0, countdownProgress))}%`;
     }
   } else {
     setClockText(timeFormatter.format(now));
     elements.dateLine.textContent = dateFormatter.format(now);
-    elements.timezoneLine.textContent = state.source === 'ntp' || state.source === 'ntp-stale'
-      ? '北京时间 · NTP 校准'
-      : '北京时间 · 本机兜底';
+    elements.timezoneLine.textContent = `北京时间 · ${clockSourceLabel()}`;
     elements.secondsFill.style.width = `${Math.min(100, (seconds / 60) * 100)}%`;
   }
 
@@ -678,7 +755,7 @@ function renderClock() {
 }
 
 function updateStatusPanel(data) {
-  elements.serverValue.textContent = data.server || '本机时间';
+  elements.serverValue.textContent = data.server || '服务器时间';
   elements.ntpDelayValue.textContent = formatDelayMs(state.ntpDelayMs);
   elements.rttValue.textContent = formatDelayMs(state.rttMs);
   elements.updatedValue.textContent = state.lastSyncAtMs
@@ -689,6 +766,11 @@ function updateStatusPanel(data) {
 
 function applyClockSample(sample) {
   const calibrated = isNtpSource(sample.data.source);
+  const validForMs = (sample.data.staleOkMs ?? DEFAULT_STALE_OK_MS) - (sample.data.cacheAgeMs ?? 0);
+  const expiresAt = (sample.receivedAt ?? performance.now()) + validForMs;
+  if (calibrated && expiresAt <= performance.now()) {
+    throw new Error('NTP calibration has expired');
+  }
   const sourceChanged = calibrated !== isNtpSource(state.source);
   if (sourceChanged) {
     state.offsetHistory = [];
@@ -702,6 +784,7 @@ function applyClockSample(sample) {
   }
 
   state.hasSynced = true;
+  state.syncFailed = false;
   state.source = sample.data.source;
   state.server = sample.data.server;
   state.ntpDelayMs = sample.data.delayMs;
@@ -710,9 +793,15 @@ function applyClockSample(sample) {
   state.lastSyncAtMs = correctedNowMs();
   if (calibrated) {
     state.calibrationOffsetMs = state.clockOffsetMs;
+    state.calibrationExpiresAt = expiresAt;
+    state.calibratedWallGap = Date.now() - performance.now();
+    compensateSleep();
+    restoreTimerAfterSync();
+    // Only the first trusted calibration can promote a provisional timer.
+    if (state.countdown.status === 'running' && state.countdown.epochBasis === 'local') {
+      saveCountdown();
+    }
   }
-  restoreTimerAfterSync();
-  saveCountdown();
   updateStatusPanel(sample.data);
 
   if (sample.data.source === 'ntp') {
@@ -720,7 +809,7 @@ function applyClockSample(sample) {
   } else if (sample.data.source === 'ntp-stale') {
     setStatus('synced', '沿用最近校准');
   } else {
-    setStatus('failed', '使用本机时间');
+    setStatus('failed', '使用服务器时间');
   }
 }
 
@@ -752,6 +841,7 @@ async function takeClockSample(forceRefresh = false, timeoutMs = REQUEST_TIMEOUT
 
   return {
     data,
+    receivedAt: endedAt - performance.timeOrigin,
     rttMs,
     networkRttMs,
     serverProcessingMs,
@@ -779,24 +869,22 @@ function selectClockSample(samples) {
   const fastest = validSamples[0];
   const medianRtt = median(validSamples.map((sample) => sample.networkRttMs)) ?? fastest.networkRttMs;
   const rttLimit = Math.max(10, fastest.networkRttMs + 12, medianRtt * 1.8);
-  const lowJitterSamples = validSamples.filter((sample) => sample.networkRttMs <= rttLimit);
-  const rttFiltered = lowJitterSamples.length > 0
-    ? lowJitterSamples
-    : validSamples.slice(0, Math.min(3, validSamples.length));
-
-  const offsetMedian = median(rttFiltered.map((sample) => sample.clientOffsetMs));
+  const offsetMedian = median(validSamples.map((sample) => sample.clientOffsetMs));
   const offsetLimit = Math.max(25, fastest.networkRttMs + 10);
-  const stableSamples = offsetMedian === null
-    ? rttFiltered
-    : rttFiltered.filter((sample) => Math.abs(sample.clientOffsetMs - offsetMedian) <= offsetLimit);
-  const usableSamples = stableSamples.length > 0 ? stableSamples : rttFiltered;
-  const robustOffset = weightedAverage(usableSamples) ?? fastest.clientOffsetMs;
+  const stableSamples = validSamples.filter((sample) =>
+    Math.abs(sample.clientOffsetMs - offsetMedian) <= offsetLimit);
+  if (stableSamples.length <= validSamples.length / 2) {
+    return null;
+  }
+  const usableSamples = stableSamples.filter((sample) => sample.networkRttMs <= rttLimit);
+  if (usableSamples.length === 0) return null;
+  const robustOffset = weightedAverage(usableSamples);
   const representative = usableSamples
     .slice()
     .sort((a, b) => {
       const offsetDiff = Math.abs(a.clientOffsetMs - robustOffset) - Math.abs(b.clientOffsetMs - robustOffset);
       return offsetDiff !== 0 ? offsetDiff : a.networkRttMs - b.networkRttMs;
-    })[0] || fastest;
+    })[0];
 
   return {
     ...representative,
@@ -861,6 +949,7 @@ async function performClockSync(options) {
     applyClockSample(preferred);
   } catch (error) {
     console.error(error);
+    state.syncFailed = true;
     setStatus('failed', '同步失败');
   } finally {
     elements.syncButton.disabled = false;
@@ -889,16 +978,22 @@ function updateFullscreenState() {
 
 function toggleTheme() {
   document.body.classList.toggle('light');
-  localStorage.setItem(THEME_STORAGE_KEY, document.body.classList.contains('light') ? 'light' : 'dark');
+  writeStorage(THEME_STORAGE_KEY, document.body.classList.contains('light') ? 'light' : 'dark');
 }
 
 function init() {
-  if (localStorage.getItem(THEME_STORAGE_KEY) === 'light') {
+  if (readStorage(THEME_STORAGE_KEY) === 'light') {
     document.body.classList.add('light');
   }
 
   loadCountdown();
-  setDisplayMode(state.displayMode);
+  setDisplayMode(readStorage(MODE_STORAGE_KEY), false);
+  window.addEventListener('storage', (event) => {
+    if (event.key === COUNTDOWN_STORAGE_KEY || event.key === null) reloadChangedTimer();
+  });
+  window.addEventListener('pagehide', () => {
+    if (state.countdown.status === 'running' && state.countdown.epochBasis === 'local') saveCountdown();
+  });
 
   elements.syncButton.addEventListener('click', () => {
     syncClock({ forceRefresh: true, samples: MANUAL_SYNC_SAMPLES }).catch((error) => console.error(error));
@@ -936,6 +1031,7 @@ function init() {
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
+      reloadChangedTimer();
       syncClock({ samples: AUTO_SYNC_SAMPLES, showPending: false }).catch((error) => console.error(error));
     }
   });

@@ -163,7 +163,8 @@ test('burst and concurrent forced requests share one acquisition operation', asy
   const results = await Promise.all([ordinary, burst, concurrent]);
   assert.equal(s.calls(), 3);
   assert.equal(results[1].data.syncStats.validSamples, 3);
-  assert.equal(results[2].data.syncStats.validSamples, 3);
+  assert.equal(results[2].data.source, 'ntp');
+  assert.equal(results[2].data.syncStats, null);
   for (let i = 0; i < 10; i++) {
     await s.request('/api/time?refresh=1');
     await s.request('/api/time/sync?samples=9');
@@ -172,6 +173,89 @@ test('burst and concurrent forced requests share one acquisition operation', asy
   s.advance(10001);
   assert.equal((await s.request('/api/time/sync?samples=2')).data.syncStats.totalSamples, 2);
   assert.equal(s.calls(), 5);
+});
+
+test('ordinary callers get a single pool result before the rest of a burst', async () => {
+  const s = isolatedServer();
+  let releaseNext;
+  s.pool(make => {
+    if (s.calls() === 1) return make();
+    return new Promise(resolve => { releaseNext = () => resolve(make()); });
+  });
+  const burst = s.request('/api/time/sync?samples=2');
+  const ordinary = s.request('/api/time?refresh=1');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.calls(), 2);
+  const during = s.request('/api/time');
+  await new Promise(resolve => setImmediate(resolve));
+  const first = await Promise.race([ordinary, Promise.resolve(null)]);
+  const preview = await Promise.race([during, Promise.resolve(null)]);
+  releaseNext();
+  const [selected, second] = await Promise.all([burst, during]);
+  assert.equal(first?.data.source, 'ntp');
+  assert.equal(preview?.data.source, 'ntp');
+  assert.equal(first.data.syncStats, null);
+  assert.equal(second.data.source, 'ntp');
+  assert.equal(selected.data.syncStats.usedSamples, 2);
+  assert.equal(s.calls(), 2);
+});
+
+test('split bursts do not publish an invented midpoint or replace the trusted cache', async () => {
+  for (const warm of [true, false]) {
+    const s = isolatedServer();
+    if (warm) {
+      await s.request('/api/time');
+      s.advance(1600);
+    }
+    let round = 0;
+    s.pool(make => {
+      const sample = make();
+      round++;
+      if (round === 5) throw Error('offline');
+      const offsetMs = round > 2 ? 120000 : 0;
+      return { ...sample, epochMs: sample.epochMs + offsetMs, offsetMs };
+    });
+    for (const url of ['/api/time/sync', '/api/time', '/api/time/sync']) {
+      const { data } = await s.request(url);
+      assert.equal(data.source, warm ? 'ntp-stale' : 'system');
+      assert.equal(data.ok, false);
+      assert.equal(data.offsetMs, 0);
+    }
+  }
+});
+
+test('ordinary requests joining a conflicting round receive fallback, not the outlier', async () => {
+  const s = isolatedServer();
+  let release;
+  s.pool(make => {
+    if (s.calls() === 1) return make();
+    return new Promise(resolve => {
+      release = () => {
+        const sample = make();
+        resolve({ ...sample, epochMs: sample.epochMs + 120000, offsetMs: 120000 });
+      };
+    });
+  });
+  const burst = s.request('/api/time/sync?samples=2');
+  await new Promise(resolve => setImmediate(resolve));
+  s.advance(1600);
+  const ordinary = s.request('/api/time');
+  release();
+  for (const { data } of await Promise.all([ordinary, burst])) {
+    assert.equal(data.source, 'system');
+    assert.equal(data.ok, false);
+  }
+  assert.equal(s.calls(), 2);
+});
+
+test('normal cache reuse respects a shorter fallback lifetime', async () => {
+  const s = isolatedServer({ STALE_OK_MS: '1000', NTP_MIN_INTERVAL_MS: '500' });
+  assert.equal((await s.request('/api/time')).data.staleOkMs, 1000);
+  s.advance(600);
+  s.pool(() => { throw Error('offline'); });
+  assert.equal((await s.request('/api/time?refresh=1')).data.source, 'ntp-stale');
+  s.advance(500);
+  assert.equal((await s.request('/api/time')).data.source, 'system');
 });
 
 test('burst filtering stays calibrated across server clock jumps', async () => {

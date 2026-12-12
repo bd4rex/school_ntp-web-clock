@@ -108,15 +108,14 @@ Algorithm:
 1. Collect `samples` NTP results.
 2. Drop invalid samples.
 3. Sort by non-negative NTP delay.
-4. Drop samples with unusually high delay.
-5. Compute offset median.
-6. Drop offset outliers.
-7. Use a delay-weighted average for the final offset.
+4. Compute the offset median across valid samples. Require a strict majority within the tolerance before filtering delay.
+5. Exclude high-delay samples from the agreeing group and compute a delay-weighted average.
+6. Reject an inconsistent round and preserve the previous trusted cache.
 
 `samples` is capped at `9` to protect NTP sources from accidental high-frequency calls.
 Concurrent burst requests are coalesced, and successful or failed burst attempts share a global cooldown controlled by `API_SYNC_MIN_INTERVAL_MS`.
 
-Ordinary, forced, and text requests share `NTP_MIN_INTERVAL_MS` (default 1500 ms), measured from the latest pool attempt, including failures. They join an active burst instead of launching additional UDP queries. A burst may reuse a fresh or in-flight ordinary sample as its first result; subsequent burst samples remain distinct. If every fresh attempt fails, the cached first sample cannot turn the burst into a success. Cooldown reuse never extends stale-sample lifetime.
+Ordinary, forced, and text requests share `NTP_MIN_INTERVAL_MS` (default 1500 ms), measured from the latest pool attempt, including failures. During a burst they reuse a fresh result or join one pool query. The running burst checks the samples collected so far before sharing a result. Only a successful completed burst updates the main cache. A burst may reuse a fresh or in-flight ordinary sample as its first result. If every fresh attempt fails, the cached first sample cannot turn the burst into a success. Cooldown reuse never extends stale-sample lifetime.
 
 ## Frontend Time Model
 
@@ -134,7 +133,7 @@ The displayed time is then:
 performance.timeOrigin + performance.now() + smoothedClientOffsetMs
 ```
 
-The frontend takes multiple HTTP samples per sync round, filters high latency and outliers, and smooths the offset with a rolling window.
+The frontend groups samples by source quality, requires majority agreement in the preferred group, filters high latency, and smooths accepted offsets. If the round fails, the full-screen clock indicates holdover. The remaining lifetime is the API's `staleOkMs` minus the sample age and time since receipt. Older servers default to a five-minute lifetime. A system fallback or expired calibration disables new end-time timers.
 
 Only one sync round can run at a time. Requests (including body reads) abort after 3 seconds, and a round has an 8-second budget. Failed rounds release the controls and permit the next scheduled retry.
 
@@ -162,7 +161,9 @@ Timers can start locally before calibration. Their saved `epochBasis` is `local`
 
 The visible controls are start, stop/end, pause, and reset. Both running and paused timers can be stopped; count-up preserves the result until the next start/reset. Countdown mode also supports duration presets and a target end time.
 
-State is persisted in browser storage so refreshes can keep the current timer view.
+Same-origin tabs share timer actions through storage events. Before saving, each tab compares the current record with the last one it read or wrote. Routine calibration leaves the timer record alone, except when a provisional timer first becomes calibrated. If storage access fails the clock and controls keep running in memory.
+
+On wake, the app compensates a gap in monotonic time only when both the trusted calibration change and the local wall clock confirm it. A local clock adjustment by itself cannot add time. A running countdown locks the duration and target fields. A target still in the future, including the last fraction of a second, stays on the same day. Targets at or before now roll to the next day and are labeled accordingly.
 
 ## Diagnostics
 
