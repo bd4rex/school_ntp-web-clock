@@ -85,6 +85,14 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Local verification included 50 passing tests, three full-screen modes at six viewport sizes and isolated browser checks for conflicting samples, two tabs, suspended monotonic time, unavailable storage and a slow NTP source.
 - Upload and deployment status are recorded in the release entry below.
 
+### 2026-12-12 20:20:45 CST
+
+- Released to `https://github.com/bd4rex/school_ntp-web-clock.git` on `main`. Fix commit `73c9f88` was merged as `c2fccab`.
+- Activated the tested build on `<DEPLOYMENT_SERVER>`. Retained `2c5008c` for rollback and preserved the site-specific systemd and NTP settings.
+- All 50 tests passed locally and on the deployment host with Node.js 22. After the switch, live JSON, text, health and enhanced time endpoints passed. All three campus sources agreed.
+- Browser verification on the production URL covered countdown reload, cross-tab pause and end, count-up stop and 320-pixel fullscreen. The simulated storage, sleep and network failures were confined to local tests.
+- The release-log commit following `c2fccab` changes only this document. Compare the deployment marker with the remote `main` commit when handing off.
+
 ## Handoff Checklist
 
 When switching to another computer:
