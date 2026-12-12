@@ -31,6 +31,8 @@ let cachedNtpSample = null;
 let pendingRefresh = null;
 let lastRefreshAttemptMonotonicMs = -Infinity;
 let pendingBurstRefresh = null;
+let activeRound = null;
+let burstPreview = null;
 let lastBurstAttemptMonotonicMs = -Infinity;
 let lastBurstSample = null;
 let lastBurstError = null;
@@ -132,17 +134,16 @@ function selectNtpBurstSample(samples, totalSamples) {
   const fastest = validSamples[0];
   const medianDelay = median(validSamples.map((sample) => Math.max(0, sample.delayMs))) ?? Math.max(0, fastest.delayMs);
   const delayLimit = Math.max(1, Math.max(0, fastest.delayMs) + 2, medianDelay * 1.8);
-  const lowJitterSamples = validSamples.filter((sample) => Math.max(0, sample.delayMs) <= delayLimit);
-  const delayFiltered = lowJitterSamples.length > 0
-    ? lowJitterSamples
-    : validSamples.slice(0, Math.min(3, validSamples.length));
-  const offsetMedian = median(delayFiltered.map((sample) => sample.calibrationOffsetMs));
+  const offsetMedian = median(validSamples.map((sample) => sample.calibrationOffsetMs));
   const offsetLimit = Math.max(5, Math.max(0, fastest.delayMs) + 2);
-  const stableSamples = offsetMedian === null
-    ? delayFiltered
-    : delayFiltered.filter((sample) => Math.abs(sample.calibrationOffsetMs - offsetMedian) <= offsetLimit);
-  const usableSamples = stableSamples.length > 0 ? stableSamples : delayFiltered;
-  const robustOffset = weightedAverage(usableSamples) ?? fastest.calibrationOffsetMs;
+  const stableSamples = validSamples.filter((sample) =>
+    Math.abs(sample.calibrationOffsetMs - offsetMedian) <= offsetLimit);
+  if (stableSamples.length <= validSamples.length / 2) {
+    return null;
+  }
+  const usableSamples = stableSamples.filter((sample) => Math.max(0, sample.delayMs) <= delayLimit);
+  if (usableSamples.length === 0) return null;
+  const robustOffset = weightedAverage(usableSamples);
   const representative = usableSamples
     .slice()
     .sort((a, b) => {
@@ -150,7 +151,7 @@ function selectNtpBurstSample(samples, totalSamples) {
       return offsetDiff !== 0
         ? offsetDiff
         : Math.max(0, a.delayMs) - Math.max(0, b.delayMs);
-    })[0] || fastest;
+    })[0];
 
   const epochMs = (representative.sampledMonotonicMs ?? representative.sampledAtMs) + robustOffset;
   return {
@@ -173,8 +174,14 @@ function queryFreshNtpPool() {
 }
 
 async function refreshNtpSample() {
-  if (pendingBurstRefresh) {
-    return pendingBurstRefresh;
+  if (activeRound) {
+    // Share one pool query, never the remaining rounds of a long burst.
+    if (burstPreview && sampleAgeMs(burstPreview) <= Math.min(CACHE_MAX_AGE_MS, STALE_OK_MS)) {
+      return burstPreview;
+    }
+    const sample = await activeRound;
+    if (!sample) throw new Error('NTP burst samples disagree');
+    return sample;
   }
   if (!pendingRefresh) {
     if (performance.now() - lastRefreshAttemptMonotonicMs < NTP_MIN_INTERVAL_MS) {
@@ -227,17 +234,19 @@ function refreshNtpBurstSample(sampleCount) {
 
     for (let index = 0; index < sampleCount; index += 1) {
       try {
-        if (index === 0 && initialRefresh) {
-          samples.push(await initialRefresh);
-          freshSamples++;
-        } else if (index === 0 && !lastError && cachedNtpSample
-          && sampleAgeMs(cachedNtpSample) < NTP_MIN_INTERVAL_MS) {
-          samples.push(cachedNtpSample);
-        } else {
-          samples.push(await queryFreshNtpPool());
-          freshSamples++;
-        }
+        const reuseCache = index === 0 && !initialRefresh && !lastError && cachedNtpSample
+          && sampleAgeMs(cachedNtpSample) < Math.min(NTP_MIN_INTERVAL_MS, STALE_OK_MS);
+        const round = reuseCache ? Promise.resolve(cachedNtpSample)
+          : (index === 0 && initialRefresh) || queryFreshNtpPool();
+        // Callers sharing the round must see the same consensus check.
+        activeRound = round.then((sample) => {
+          if (!reuseCache) freshSamples++;
+          samples.push(sample);
+          return samples.length === 1 ? sample : selectNtpBurstSample(samples, samples.length);
+        });
+        burstPreview = await activeRound;
       } catch (error) {
+        burstPreview = null;
         errors.push(error);
       }
 
@@ -249,6 +258,9 @@ function refreshNtpBurstSample(sampleCount) {
     const selected = selectNtpBurstSample(samples, sampleCount);
 
     if (!selected || (freshSamples === 0 && errors.length > 0)) {
+      if (!selected && samples.length) {
+        errors.push(new Error('NTP burst samples disagree'));
+      }
       throw new AggregateError(errors, 'No usable NTP burst sample');
     }
 
@@ -265,6 +277,8 @@ function refreshNtpBurstSample(sampleCount) {
       throw error;
     })
     .finally(() => {
+      activeRound = null;
+      burstPreview = null;
       pendingBurstRefresh = null;
     });
 
@@ -298,6 +312,7 @@ function snapshotFromSample(sample, nowMs, stale, refreshError) {
     rootDelayMs: round(sample.rootDelayMs),
     rootDispersionMs: round(sample.rootDispersionMs),
     cacheAgeMs: Math.max(0, Math.round(elapsedMs)),
+    staleOkMs: STALE_OK_MS,
     stale,
     candidates: sample.candidates || [],
     ntpServers: NTP_SERVERS,
@@ -359,7 +374,7 @@ function attachProcessingTiming(snapshot, requestReceivedMonotonicMs) {
 async function getTimeSnapshot(forceRefresh = false) {
   const nowMs = Date.now();
 
-  if (!forceRefresh && cachedNtpSample && sampleAgeMs(cachedNtpSample) <= CACHE_MAX_AGE_MS) {
+  if (!forceRefresh && cachedNtpSample && sampleAgeMs(cachedNtpSample) <= Math.min(CACHE_MAX_AGE_MS, STALE_OK_MS)) {
     return snapshotFromSample(cachedNtpSample, nowMs, Boolean(lastError), lastError);
   }
 

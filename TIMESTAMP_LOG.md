@@ -8,7 +8,7 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 
 | Field | Value |
 | --- | --- |
-| Repository | `https://github.com/bd4rex/ntp-web-clock.git` |
+| Repository | `https://github.com/bd4rex/school_ntp-web-clock.git` |
 | Default branch | `main` |
 | Visibility at first upload | `private` |
 | Local project directory | `<LOCAL_PROJECT_DIR>` |
@@ -77,12 +77,20 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Verification: 35 regression tests passed on the deployment server's Node.js 22 runtime. Live JSON, burst, text, and health APIs passed; all three configured NTP sources agreed; repeated forced requests reused the acquisition cache. Desktop, mobile, fullscreen, timer recovery, and pause/stop browser checks passed with no console errors or warnings.
 - Version tracking: this release-log-only commit is the final deployment revision. Compare the server's `.deployed-commit` with `git rev-parse main` and the remote `main` branch; runtime files remain those of merge commit `b2326d4`.
 
+### 2026-12-12 16:11:16 CST
+
+- Repository handoff from `https://github.com/bd4rex/ntp-web-clock.git` to `https://github.com/bd4rex/school_ntp-web-clock.git`. Local origin and the current clone instructions now use the new address.
+- Branch `codex/december-clock-fixes` based on `main` at `e079b18`. The prior deployment was `2c5008c`.
+- Prepared the three P1 and six P2 fixes from the December review. Changes cover sample agreement, cross-tab timer actions, sleep recovery, holdover status, end-time boundaries, ordinary API latency, storage errors, fullscreen sizing and running timer controls.
+- Local verification included 50 passing tests, three full-screen modes at six viewport sizes and isolated browser checks for conflicting samples, two tabs, suspended monotonic time, unavailable storage and a slow NTP source.
+- Upload and deployment status are recorded in the release entry below.
+
 ## Handoff Checklist
 
 When switching to another computer:
 
 ```bash
-git clone https://github.com/bd4rex/ntp-web-clock.git
+git clone https://github.com/bd4rex/school_ntp-web-clock.git ntp-web-clock
 cd ntp-web-clock
 npm test
 ```
