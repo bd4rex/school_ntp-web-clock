@@ -93,6 +93,12 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Browser verification on the production URL covered countdown reload, cross-tab pause and end, count-up stop and 320-pixel fullscreen. The simulated storage, sleep and network failures were confined to local tests.
 - The release-log commit following `c2fccab` changes only this document. Compare the deployment marker with the remote `main` commit when handing off.
 
+### 2026-12-13 12:33:00 CST
+
+- Local changes on `main` based on `890dd44` in `https://github.com/bd4rex/school_ntp-web-clock.git`. No upload or deployment in this entry.
+- Added the device time offset and fast/slow indication beside the server offset. Both use the same sign convention. An expired calibration or system fallback clears the device reading.
+- All 53 tests passed. Browser checks covered real NTP calibration, simulated device skew, calibration expiry and recovery, light and dark themes, narrow screens, timer mode and fullscreen.
+
 ## Handoff Checklist
 
 When switching to another computer:

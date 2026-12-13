@@ -15,7 +15,7 @@ It is designed for classroom screens, exam invigilation, meeting rooms, and inte
 - Enhanced `/api/time/sync` endpoint for callers that want server-side multi-sample NTP filtering.
 - Countdown and count-up timer modes.
 - Timer controls for start, stop/end, pause, and reset.
-- Diagnostics for NTP source, NTP delay, web round-trip time, last update, and server time offset.
+- Diagnostics for NTP source, NTP delay, web round-trip time, last update, and server and device clock offsets.
 - No external npm dependencies.
 
 ## Quick Start
