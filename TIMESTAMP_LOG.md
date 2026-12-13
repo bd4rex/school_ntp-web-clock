@@ -106,6 +106,11 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - All 53 tests passed locally and on the deployment server with Node.js 22. All three NTP sources agreed. Production checks confirmed the device offset and direction, manual refresh, light and dark themes, five viewport widths and hidden diagnostics in fullscreen.
 - The release-log commit after `1e5bd02` updates only this record. Its SHA is the deployment marker for comparison with GitHub `main`.
 
+### 2026-12-13 12:42:06 CST
+
+- Local display update on `main` based on `a53885e`. The device offset now uses a single fast or slow label with the unsigned magnitude. The server offset retains its sign.
+- All 53 tests passed. Verified the diagnostic row at 1366, 1024 and 320 pixels. No upload or deployment in this entry.
+
 ## Handoff Checklist
 
 When switching to another computer:

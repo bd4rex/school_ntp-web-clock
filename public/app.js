@@ -13,7 +13,6 @@ const elements = {
   updatedValue: document.getElementById('updatedValue'),
   serverOffsetValue: document.getElementById('serverOffsetValue'),
   localOffsetValue: document.getElementById('localOffsetValue'),
-  localOffsetDirection: document.getElementById('localOffsetDirection'),
   syncButton: document.getElementById('syncButton'),
   themeButton: document.getElementById('themeButton'),
   fullscreenButton: document.getElementById('fullscreenButton'),
@@ -133,32 +132,28 @@ function clockSourceLabel() {
   return state.source === 'system' ? '服务器时间' : '本机时间';
 }
 
-function formatSignedOffset(value, unit = 'ms') {
+function formatSignedOffset(value) {
   if (!Number.isFinite(value)) {
     return '--';
   }
 
   const prefix = value > 0 ? '+' : '';
-  return `${prefix}${value.toFixed(3)} ${unit}`;
+  return `${prefix}${value.toFixed(3)} ms`;
 }
 
 function updateLocalOffset() {
   if (!hasValidCalibration()) {
     elements.localOffsetValue.textContent = '--';
-    elements.localOffsetDirection.textContent = '';
     return;
   }
 
   // The system clock may have changed independently of performance.timeOrigin.
   const offsetMs = Math.round((correctedNowMs() - Date.now()) * 1000) / 1000;
-  elements.localOffsetDirection.textContent = offsetMs > 0 ? '偏慢' : offsetMs < 0 ? '偏快' : '';
-  if (Math.abs(offsetMs) >= ONE_DAY_MS) {
-    elements.localOffsetValue.textContent = formatSignedOffset(offsetMs / ONE_DAY_MS, '天');
-  } else if (Math.abs(offsetMs) >= 1000) {
-    elements.localOffsetValue.textContent = formatSignedOffset(offsetMs / 1000, 's');
-  } else {
-    elements.localOffsetValue.textContent = formatSignedOffset(offsetMs);
-  }
+  const direction = offsetMs > 0 ? '慢 ' : offsetMs < 0 ? '快 ' : '';
+  const magnitude = Math.abs(offsetMs);
+  const [scale, unit] = magnitude >= ONE_DAY_MS ? [ONE_DAY_MS, '天']
+    : magnitude >= 1000 ? [1000, 's'] : [1, 'ms'];
+  elements.localOffsetValue.textContent = `${direction}${(magnitude / scale).toFixed(3)} ${unit}`;
 }
 
 function formatDelayMs(value) {
