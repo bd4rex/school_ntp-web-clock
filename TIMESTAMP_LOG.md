@@ -99,6 +99,13 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Added the device time offset and fast/slow indication beside the server offset. Both use the same sign convention. An expired calibration or system fallback clears the device reading.
 - All 53 tests passed. Browser checks covered real NTP calibration, simulated device skew, calibration expiry and recovery, light and dark themes, narrow screens, timer mode and fullscreen.
 
+### 2026-12-13 12:37:38 CST
+
+- Pushed `codex/device-time-offset` at `2c08ea3` to `https://github.com/bd4rex/school_ntp-web-clock.git` and merged it into `main` as `1e5bd02`.
+- Deployed the frontend, tests and documentation to `<DEPLOYMENT_SERVER>` without restarting the service. Preserved the installed systemd unit and the NTP settings. Verified a rollback copy of `890dd44`.
+- All 53 tests passed locally and on the deployment server with Node.js 22. All three NTP sources agreed. Production checks confirmed the device offset and direction, manual refresh, light and dark themes, five viewport widths and hidden diagnostics in fullscreen.
+- The release-log commit after `1e5bd02` updates only this record. Its SHA is the deployment marker for comparison with GitHub `main`.
+
 ## Handoff Checklist
 
 When switching to another computer:
