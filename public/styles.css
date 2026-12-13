@@ -438,11 +438,6 @@ body.timer-countup .countdown-only {
   font-weight: 800;
 }
 
-.offset-label {
-  display: flex;
-  justify-content: space-between;
-}
-
 .value {
   margin-top: 7px;
   color: var(--text);
