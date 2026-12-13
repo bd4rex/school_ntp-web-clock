@@ -111,6 +111,13 @@ Keep entries short, factual, and timestamped. Do not write private passwords, to
 - Local display update on `main` based on `a53885e`. The device offset now uses a single fast or slow label with the unsigned magnitude. The server offset retains its sign.
 - All 53 tests passed. Verified the diagnostic row at 1366, 1024 and 320 pixels. No upload or deployment in this entry.
 
+### 2026-12-13 12:46:59 CST
+
+- Published `codex/plain-device-offset` at `2c9b2ec` to `https://github.com/bd4rex/school_ntp-web-clock.git` and merged into `main` at `12230bb`.
+- Deployed the fast/slow wording on `<DEPLOYMENT_SERVER>` without restarting the service. Retained a verified rollback copy of `a53885e` and the existing NTP configuration.
+- All 53 tests passed locally and on the server with Node.js 22. The three NTP sources agreed. Live checks covered the device and server offset labels, manual sync, 1366, 375 and 320 pixel layouts, and fullscreen.
+- The release-log commit following `12230bb` is the final deployment marker.
+
 ## Handoff Checklist
 
 When switching to another computer:
