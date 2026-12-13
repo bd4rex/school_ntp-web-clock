@@ -82,6 +82,50 @@ function runningCountdown(endAtMs) {
   return { type: 'countdown', status: 'running', durationMs: 60000, remainingMs: 60000, endAtMs };
 }
 
+test('local offset compares the calibrated clock with the device, independently of server offset', () => {
+  const b = browser({ skewMs: 3258 });
+  b.run('applyClockSample({clientOffsetMs:-3258,networkRttMs:2,data:{source:"ntp",offsetMs:0.125}})');
+  assert.equal(b.run('elements.localOffsetValue.textContent'), '-3.258 s');
+  assert.equal(b.run('elements.localOffsetDirection.textContent'), '偏快');
+  assert.equal(b.run('elements.serverOffsetValue.textContent'), '+0.125 ms');
+  assert.equal(b.run('correctedNowMs()'), BASE_MS);
+
+  b.jump(-3300);
+  b.sync();
+  assert.equal(b.run('elements.localOffsetValue.textContent'), '+42.000 ms');
+  assert.equal(b.run('elements.localOffsetDirection.textContent'), '偏慢');
+  assert.equal(b.run('correctedNowMs()'), BASE_MS);
+});
+
+test('local offset uses three decimals and compact units for large differences', () => {
+  for (const [offset, expected] of [
+    [0, '0.000 ms'], [0.125, '+0.125 ms'], [-999.875, '-999.875 ms'], [1000, '+1.000 s'],
+    [86400000, '+1.000 天'], [-31536000000, '-365.000 天']
+  ]) {
+    const b = browser();
+    b.sync(offset);
+    assert.equal(b.run('elements.localOffsetValue.textContent'), expected);
+    if (offset === 0) assert.equal(b.run('elements.localOffsetDirection.textContent'), '');
+  }
+});
+
+test('local offset is only shown while a valid NTP calibration is available', () => {
+  const b = browser({ skewMs: -90 });
+  const value = () => b.run('elements.localOffsetValue.textContent');
+  assert.equal(value(), '--');
+  b.run('applyClockSample({clientOffsetMs:90,networkRttMs:1,data:{source:"ntp-stale",cacheAgeMs:9900,staleOkMs:10000}})');
+  assert.equal(value(), '+90.000 ms');
+  b.advance(101);
+  b.run('renderClock()');
+  assert.equal(value(), '--');
+  assert.equal(b.run('elements.localOffsetDirection.textContent'), '');
+  b.sync();
+  assert.equal(value(), '+90.000 ms');
+  b.run('applyClockSample({clientOffsetMs:5000,networkRttMs:1,data:{source:"system",offsetMs:0}})');
+  assert.equal(value(), '--');
+  assert.equal(b.run('elements.localOffsetDirection.textContent'), '');
+});
+
 test('split clock samples cannot finish a restored timer', () => {
   const b = browser({ saved: runningCountdown(BASE_MS + 60000) });
   for (const offsets of [[0, 120000], [0, 0, 120000, 120000], [-120000, 0, 120000]]) {

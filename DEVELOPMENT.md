@@ -172,9 +172,10 @@ The UI separates:
 - NTP source: selected server for backend NTP sample.
 - NTP delay: backend UDP round-trip to NTP.
 - Web round-trip: browser-to-HTTP API round-trip estimate.
-- Server time offset: server system clock offset against NTP.
+- Server time offset: NTP time minus the server system clock.
+- Device time offset: the calibrated display time minus the browser device's current system time (`Date.now()`). A positive correction means the device is slow. A negative one means it is fast.
 
-Server offset is diagnostic only. It is not applied twice to the frontend display.
+Both offsets are diagnostic. The device estimate updates on each accepted calibration, including a still-valid cached NTP sample. It is cleared when calibration expires or the API falls back to system time. Display units switch from milliseconds to seconds at one second and to days at one day. The three decimal places are a display convention. Browser timer resolution and network delay limit accuracy.
 
 ## Development Workflow
 
